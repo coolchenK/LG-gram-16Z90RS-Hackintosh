@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// LGGramFan.cpp — LG gram 16Z90RS ACPI fan controller, hotkey listener, and VirtualSMC plugin.
+// LGGramFan.cpp — LG gram 16Z90RS ACPI fan controller, Intel RAPL performance modes,
+// hotkey listener (Fn+F1 / Fn+F9), and VirtualSMC plugin (v0.3.0 / API v3).
 
 #include "LGGramFan.hpp"
 
@@ -10,6 +11,8 @@
 #include <kern/clock.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <pexpert/pexpert.h>
@@ -20,7 +23,7 @@
 #define PRODUCT_NAME LGGramFan
 #endif
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.2.0
+#define MODULE_VERSION 0.3.0
 #endif
 
 // Satisfy Lilu kern_util.hpp extern debug globals locally
@@ -76,6 +79,7 @@ static IOPMPowerState gPowerStates[2] = {
 struct SetModeArgs {
     uint32_t         mode;
     bool             notifyHud;
+    uint32_t         triggerSource;
     LGGramFanStatus *outStatus;
 };
 
@@ -103,6 +107,27 @@ struct SetRpmConfigArgs {
     LGGramFanStatus *outStatus;
 };
 
+struct SetPerfModeArgs {
+    uint32_t         perfMode;
+    bool             notifyHud;
+    uint32_t         triggerSource;
+    LGGramFanStatus *outStatus;
+};
+
+struct CyclePerfModeArgs {
+    bool             notifyHud;
+    uint32_t         triggerSource;
+    LGGramFanStatus *outStatus;
+};
+
+struct SetPerfCoolingMapArgs {
+    uint32_t         perfMode;
+    uint32_t         coolMode;
+    bool             applyIfCurrent;
+    bool             notifyHud;
+    LGGramFanStatus *outStatus;
+};
+
 } // namespace
 
 // ============================================================================
@@ -116,6 +141,9 @@ bool LGGramFan::init(OSDictionary *dict) {
     for (uint32_t i = 0u; i < kLGFanMaxClients; ++i) {
         clients_[i] = nullptr;
     }
+    coolingForPerf_[kLGFanPerfEco]         = lgGramDefaultCoolingForPerf(kLGFanPerfEco);
+    coolingForPerf_[kLGFanPerfBalanced]    = lgGramDefaultCoolingForPerf(kLGFanPerfBalanced);
+    coolingForPerf_[kLGFanPerfPerformance] = lgGramDefaultCoolingForPerf(kLGFanPerfPerformance);
     atomic_init(&vsmcRegistered_, false);
     return true;
 }
@@ -153,26 +181,46 @@ bool LGGramFan::start(IOService *provider) {
         return false;
     }
 
-    // Parse optional boot-arg lgfanmode=<0|1|2|3>; default = Low (3, DFAN 0x33)
-    desiredMode_ = kLGFanModeLow;
-    uint32_t bootArgMode = kLGFanModeLow;
-    if (PE_parse_boot_argn("lgfanmode", &bootArgMode, sizeof(bootArgMode))) {
-        if (lgGramFanIsValidMode(bootArgMode)) {
-            desiredMode_ = bootArgMode;
-            IOLog("LGGramFan: boot-arg lgfanmode=%u selected\n", desiredMode_);
+    // Boot defaults: perfMode = Balanced (1), coolingForPerf = { Low, Low, High }
+    perfMode_ = kLGFanPerfBalanced;
+    uint32_t bootArgPerf = kLGFanPerfBalanced;
+    if (PE_parse_boot_argn("lgperfmode", &bootArgPerf, sizeof(bootArgPerf))) {
+        if (lgGramFanIsValidPerfMode(bootArgPerf)) {
+            perfMode_ = bootArgPerf;
+            IOLog("LGGramFan: boot-arg lgperfmode=%u selected\n", perfMode_);
         } else {
-            IOLog("LGGramFan: ignoring invalid boot-arg lgfanmode=%u (defaulting to Low=3)\n",
-                  bootArgMode);
+            IOLog("LGGramFan: ignoring invalid boot-arg lgperfmode=%u (defaulting to Balanced=1)\n",
+                  bootArgPerf);
         }
     }
 
+    coolingForPerf_[kLGFanPerfEco]         = lgGramDefaultCoolingForPerf(kLGFanPerfEco);
+    coolingForPerf_[kLGFanPerfBalanced]    = lgGramDefaultCoolingForPerf(kLGFanPerfBalanced);
+    coolingForPerf_[kLGFanPerfPerformance] = lgGramDefaultCoolingForPerf(kLGFanPerfPerformance);
+
+    uint32_t bootArgMode = coolingForPerf_[perfMode_];
+    if (PE_parse_boot_argn("lgfanmode", &bootArgMode, sizeof(bootArgMode))) {
+        if (lgGramFanIsValidMode(bootArgMode)) {
+            coolingForPerf_[perfMode_] = bootArgMode;
+            IOLog("LGGramFan: boot-arg lgfanmode=%u selected for perfMode=%u\n",
+                  bootArgMode, perfMode_);
+        } else {
+            IOLog("LGGramFan: ignoring invalid boot-arg lgfanmode=%u\n", bootArgMode);
+        }
+    }
+    desiredMode_ = coolingForPerf_[perfMode_];
+
     // Discover TFN1, TFN2, LGEC on IOACPIPlane
     discoverAcpiDevices();
-    IOLog("LGGramFan: v%s started (XINI=%p TFN1=%p TFN2=%p LGEC=%p desiredMode=%u)\n",
-          LGGRAM_FAN_VERSION_STR, xini_, tfn1_, tfn2_, lgec_, desiredMode_);
+    IOLog("LGGramFan: v%s started (XINI=%p TFN1=%p TFN2=%p LGEC=%p perfMode=%u desiredMode=%u)\n",
+          LGGRAM_FAN_VERSION_STR, xini_, tfn1_, tfn2_, lgec_, perfMode_, desiredMode_);
 
-    // Probe CPU TjMax via safe rdmsr_carefully(0x1A2)
+    // Probe CPU TjMax via safe rdmsr_carefully(0x1A2) and initialize RAPL (MSR 0x610 + MCHBAR 0x59A0)
     probeCpuTjMax();
+    initRaplLocked();
+    if (perfMode_ != kLGFanPerfBalanced) {
+        applyRaplForPerfModeLocked(perfMode_);
+    }
 
     // Enable XINI WMI/hotkey event reporting via OREP(4, 1)
     IOReturn orepKr = evaluateOrep(true);
@@ -184,10 +232,10 @@ bool LGGramFan::start(IOService *provider) {
     lgGramFanEnforceInitBoot(enforceState_);
 
     // Apply boot cooling mode via TFN2._FSL and refresh telemetry / verify DFAN
-    applyModeLocked(desiredMode_, kLGFanTriggerBoot, false, false);
-    IOLog("LGGramFan: boot mode=%u applied (actual=%u DFAN=0x%02x RPM=%u src=%u tier=%u AC=%u CPU=%dC)\n",
-          desiredMode_, actualMode_, dfanRaw_, fanRpm_, rpmSourceActive_, fanTier_,
-          acPresent_ ? 1u : 0u, cpuPkgTempC_);
+    applyCoolingModeLocked(desiredMode_, kLGFanTriggerBoot, false, false);
+    IOLog("LGGramFan: boot perf=%u cool=%u (actual=%u DFAN=0x%02x PL1=%umW PL2=%uW RPM=%u src=%u AC=%u CPU=%dC)\n",
+          perfMode_, desiredMode_, actualMode_, dfanRaw_, pl1Milliwatts_, pl2Watts_,
+          fanRpm_, rpmSourceActive_, acPresent_ ? 1u : 0u, cpuPkgTempC_);
 
     // Register VirtualSMC fan sensor plugin handler
     vsmcNotifier_ = VirtualSMCAPI::registerHandler(vsmcNotificationHandler, this);
@@ -216,6 +264,7 @@ void LGGramFan::stop(IOService *provider) {
         if (pollTimer_) {
             pollTimer_->cancelTimeout();
         }
+        restoreBootRaplLocked();
     }
 
     if (vsmcNotifier_) {
@@ -245,6 +294,9 @@ void LGGramFan::stop(IOService *provider) {
     OSSafeReleaseNULL(commandGate_);
     OSSafeReleaseNULL(workLoop_);
 
+    OSSafeReleaseNULL(mchbarMap_);
+    OSSafeReleaseNULL(mchbarDesc_);
+
     OSSafeReleaseNULL(tfn1_);
     OSSafeReleaseNULL(tfn2_);
     OSSafeReleaseNULL(lgec_);
@@ -257,6 +309,8 @@ void LGGramFan::free() {
     OSSafeReleaseNULL(pollTimer_);
     OSSafeReleaseNULL(commandGate_);
     OSSafeReleaseNULL(workLoop_);
+    OSSafeReleaseNULL(mchbarMap_);
+    OSSafeReleaseNULL(mchbarDesc_);
     OSSafeReleaseNULL(tfn1_);
     OSSafeReleaseNULL(tfn2_);
     OSSafeReleaseNULL(lgec_);
@@ -279,6 +333,7 @@ IOReturn LGGramFan::stopPrepAction(OSObject *owner, void *, void *, void *, void
             self->clients_[i] = nullptr;
         }
     }
+    self->restoreBootRaplLocked();
     return kIOReturnSuccess;
 }
 
@@ -513,8 +568,247 @@ int32_t LGGramFan::readCpuPkgTempC() const {
 }
 
 // ============================================================================
+// Intel RAPL Performance Mode Control (MSR 0x610 + MCHBAR + 0x59A0)
+// ============================================================================
+
+bool LGGramFan::readRaplMmio64Locked(uint64_t &outVal) const {
+    if (!mchbarMap_) {
+        return false;
+    }
+    const IOVirtualAddress vaddr = mchbarMap_->getVirtualAddress();
+    if (vaddr == 0 || (vaddr & 0x3u) != 0u) {
+        return false;
+    }
+    volatile uint32_t *regs = reinterpret_cast<volatile uint32_t *>(vaddr);
+    const uint32_t lo = regs[0];
+    __asm__ volatile("" ::: "memory");
+    const uint32_t hi = regs[1];
+    if (lo == 0xFFFFFFFFu && hi == 0xFFFFFFFFu) {
+        return false;
+    }
+    outVal = (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(lo);
+    return true;
+}
+
+void LGGramFan::writeRaplMmio64Locked(uint64_t val) {
+    if (!mchbarMap_ || !raplMmioReadable_ || raplMmioLocked_) {
+        return;
+    }
+    const IOVirtualAddress vaddr = mchbarMap_->getVirtualAddress();
+    if (vaddr == 0 || (vaddr & 0x3u) != 0u) {
+        return;
+    }
+    uint64_t liveVal = 0ULL;
+    if (readRaplMmio64Locked(liveVal) && ((liveVal >> 63u) != 0ULL)) {
+        raplMmioLocked_  = true;
+        mmio59A0Current_ = liveVal;
+        return;
+    }
+    val &= ~(1ULL << 63u); // NEVER set LOCK bit 63
+    volatile uint32_t *regs = reinterpret_cast<volatile uint32_t *>(vaddr);
+    regs[0] = static_cast<uint32_t>(val & 0xFFFFFFFFULL);
+    __asm__ volatile("" ::: "memory");
+    regs[1] = static_cast<uint32_t>(val >> 32u);
+    __asm__ volatile("" ::: "memory");
+}
+
+void LGGramFan::writeRaplMsr64Locked(uint64_t val) {
+    if (!raplMsrReadable_ || raplMsrLocked_) {
+        return;
+    }
+    uint32_t lo = 0u;
+    uint32_t hi = 0u;
+    if (rdmsr_carefully(kLGFanMsrPkgPowerLimit, &lo, &hi) != 0) {
+        return;
+    }
+    const uint64_t liveVal = (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(lo);
+    if ((liveVal >> 63u) != 0ULL) {
+        raplMsrLocked_ = true;
+        msr610Current_ = liveVal;
+        return;
+    }
+    val &= ~(1ULL << 63u); // NEVER set LOCK bit 63
+    wrmsr64(kLGFanMsrPkgPowerLimit, val);
+}
+
+void LGGramFan::initRaplMchbarLocked() {
+    if (raplMcFound_) {
+        return;
+    }
+    OSDictionary *matching = IOService::serviceMatching("IOPCIDevice");
+    if (!matching) {
+        return;
+    }
+    OSIterator *iter = IOService::getMatchingServices(matching);
+    matching->release();
+    if (!iter) {
+        return;
+    }
+
+    IOPCIDevice *mc = nullptr;
+    OSObject *obj = nullptr;
+    while ((obj = iter->getNextObject()) != nullptr) {
+        IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, obj);
+        if (pci && pci->getBusNumber() == 0u && pci->getDeviceNumber() == 0u &&
+            pci->getFunctionNumber() == 0u) {
+            mc = pci;
+            break;
+        }
+    }
+
+    if (mc) {
+        raplMcFound_ = true;
+        const uint32_t barLo = mc->configRead32(static_cast<UInt8>(0x48u));
+        const uint32_t barHi = mc->configRead32(static_cast<UInt8>(0x4Cu));
+        if ((barLo & 1u) != 0u) {
+            const uint64_t phys =
+                (static_cast<uint64_t>(barHi) << 32u) |
+                (static_cast<uint64_t>(barLo) & ~0x7FFFULL);
+            if (phys >= 0x80000000ULL && phys < 0x10000000000ULL &&
+                phys != 0xFFFFFFFFFFFF8000ULL) {
+                mchbarPhys_ = phys;
+                mchbarDesc_ = IOMemoryDescriptor::withPhysicalAddress(
+                    static_cast<IOPhysicalAddress>(phys + kLGFanMchbarRaplOffset),
+                    8u, kIODirectionInOut);
+                if (mchbarDesc_) {
+                    mchbarMap_ = mchbarDesc_->map(kIOMapInhibitCache);
+                    if (mchbarMap_) {
+                        uint64_t mmioVal = 0ULL;
+                        if (readRaplMmio64Locked(mmioVal)) {
+                            mmio59A0Boot_     = mmioVal;
+                            mmio59A0Current_  = mmioVal;
+                            raplMmioReadable_ = true;
+                            raplMmioLocked_   = ((mmioVal >> 63u) != 0ULL);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    iter->release();
+}
+
+void LGGramFan::initRaplLocked() {
+    uint32_t lo = 0u;
+    uint32_t hi = 0u;
+    if (rdmsr_carefully(kLGFanMsrRaplPowerUnit, &lo, &hi) == 0) {
+        const uint32_t shift = lo & 0x0Fu;
+        if (shift <= kLGFanRaplMaxShift) {
+            raplPowerUnitShift_ = shift;
+        }
+    }
+
+    if (rdmsr_carefully(kLGFanMsrPkgPowerLimit, &lo, &hi) == 0) {
+        msr610Boot_      = (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(lo);
+        msr610Current_   = msr610Boot_;
+        raplMsrReadable_ = true;
+        raplMsrLocked_   = ((msr610Boot_ >> 63u) != 0ULL);
+    }
+
+    initRaplMchbarLocked();
+    if (!raplMcFound_) {
+        raplMcRetryTicks_ = kLGFanBootEnforceTicks;
+    }
+
+    updateRaplPowerCacheLocked();
+    IOLog("LGGramFan: RAPL shift=%u msr610=0x%llx(locked=%u) mchbar=0x%llx mmio59A0=0x%llx(locked=%u)\n",
+          raplPowerUnitShift_,
+          static_cast<unsigned long long>(msr610Boot_), raplMsrLocked_ ? 1u : 0u,
+          static_cast<unsigned long long>(mchbarPhys_),
+          static_cast<unsigned long long>(mmio59A0Boot_), raplMmioLocked_ ? 1u : 0u);
+}
+
+void LGGramFan::refreshRaplLiveLocked() {
+    if (raplMsrReadable_) {
+        uint32_t lo = 0u;
+        uint32_t hi = 0u;
+        if (rdmsr_carefully(kLGFanMsrPkgPowerLimit, &lo, &hi) == 0) {
+            msr610Current_ = (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(lo);
+            if ((msr610Current_ >> 63u) != 0ULL) {
+                raplMsrLocked_ = true;
+            }
+        }
+    }
+    if (raplMmioReadable_) {
+        uint64_t mmioVal = 0ULL;
+        if (readRaplMmio64Locked(mmioVal)) {
+            mmio59A0Current_ = mmioVal;
+            if ((mmio59A0Current_ >> 63u) != 0ULL) {
+                raplMmioLocked_ = true;
+            }
+        }
+    }
+    updateRaplPowerCacheLocked();
+}
+
+void LGGramFan::updateRaplPowerCacheLocked() {
+    lgGramRaplEffectiveLimits(raplMsrReadable_, msr610Current_,
+                              raplMmioReadable_, mmio59A0Current_,
+                              raplPowerUnitShift_,
+                              pl1Milliwatts_, pl2Watts_);
+}
+
+void LGGramFan::applyRaplForPerfModeLocked(uint32_t perfMode) {
+    if (!raplMcFound_) {
+        initRaplMchbarLocked();
+    }
+
+    if (perfMode == kLGFanPerfBalanced) {
+        // Restore exact BIOS factory default registers
+        writeRaplMsr64Locked(msr610Boot_);
+        writeRaplMmio64Locked(mmio59A0Boot_);
+    } else {
+        uint32_t bootPl1Mw = 0u;
+        uint32_t bootPl2W  = 0u;
+        lgGramRaplEffectiveLimits(raplMsrReadable_, msr610Boot_,
+                                  raplMmioReadable_, mmio59A0Boot_,
+                                  raplPowerUnitShift_,
+                                  bootPl1Mw, bootPl2W);
+        const uint32_t bootPl1W = (bootPl1Mw + 500u) / 1000u;
+
+        uint32_t targetPl1W = 0u;
+        uint32_t targetPl2W = 0u;
+        lgGramPerfTargetWatts(perfMode, bootPl1W, bootPl2W, targetPl1W, targetPl2W);
+
+        if (raplMsrReadable_ && !raplMsrLocked_) {
+            const uint64_t newMsr = lgGramRaplBuildReg(msr610Boot_, raplPowerUnitShift_,
+                                                       targetPl1W, targetPl2W);
+            writeRaplMsr64Locked(newMsr);
+        }
+        if (raplMmioReadable_ && !raplMmioLocked_) {
+            const uint64_t newMmio = lgGramRaplBuildReg(mmio59A0Boot_, raplPowerUnitShift_,
+                                                        targetPl1W, targetPl2W);
+            writeRaplMmio64Locked(newMmio);
+        }
+    }
+
+    refreshRaplLiveLocked();
+    IOLog("LGGramFan: RAPL perfMode=%u -> PL1=%umW PL2=%uW (msr610=0x%llx mmio59A0=0x%llx)\n",
+          perfMode, pl1Milliwatts_, pl2Watts_,
+          static_cast<unsigned long long>(msr610Current_),
+          static_cast<unsigned long long>(mmio59A0Current_));
+}
+
+void LGGramFan::restoreBootRaplLocked() {
+    if (raplMsrReadable_ && !raplMsrLocked_) {
+        writeRaplMsr64Locked(msr610Boot_);
+    }
+    if (raplMmioReadable_ && !raplMmioLocked_) {
+        writeRaplMmio64Locked(mmio59A0Boot_);
+    }
+}
+
+// ============================================================================
 // Telemetry, Diagnostics & Mode Application (Gated)
 // ============================================================================
+
+uint32_t LGGramFan::packCoolingMapLocked() const {
+    return lgGramPackCoolingMap(coolingForPerf_[kLGFanPerfEco],
+                                coolingForPerf_[kLGFanPerfBalanced],
+                                coolingForPerf_[kLGFanPerfPerformance],
+                                pl2Watts_);
+}
 
 void LGGramFan::refreshTelemetryLocked() {
     uint32_t rawTier = 0u;
@@ -619,6 +913,7 @@ void LGGramFan::refreshTelemetryLocked() {
     }
 
     cpuPkgTempC_ = readCpuPkgTempC();
+    refreshRaplLiveLocked();
 }
 
 void LGGramFan::refreshDiagEcBytesLocked() {
@@ -639,21 +934,25 @@ void LGGramFan::refreshDiagEcBytesLocked() {
 
 void LGGramFan::fillStatusLocked(LGGramFanStatus &outStatus) const {
     memset(&outStatus, 0, sizeof(outStatus));
-    outStatus.version        = LGGRAM_FAN_API_VERSION;
-    outStatus.desiredMode    = desiredMode_;
-    outStatus.actualMode     = actualMode_;
-    outStatus.dfanRaw        = dfanRaw_;
-    outStatus.fanRpm         = fanRpm_;
-    outStatus.fanTier        = fanTier_;
-    outStatus.cpuPkgTempC    = cpuPkgTempC_;
-    outStatus.ecTmp1C        = ecTmp1C_;
-    outStatus.ecTmp2C        = ecTmp2C_;
-    outStatus.ecGtmpC        = ecGtmpC_;
-    outStatus.lastNotifyCode = lastNotifyCode_;
-    outStatus.lastEventCode  = lastEventCode_;
-    outStatus.hotkeyCount    = hotkeyCount_;
-    outStatus.changeSeq      = changeSeq_;
-    outStatus.triggerSource  = triggerSource_;
+    outStatus.version          = LGGRAM_FAN_API_VERSION;
+    outStatus.desiredMode      = desiredMode_;
+    outStatus.actualMode       = actualMode_;
+    outStatus.dfanRaw          = dfanRaw_;
+    outStatus.fanRpm           = fanRpm_;
+    outStatus.fanTier          = fanTier_;
+    outStatus.cpuPkgTempC      = cpuPkgTempC_;
+    outStatus.ecTmp1C          = ecTmp1C_;
+    outStatus.ecTmp2C          = ecTmp2C_;
+    outStatus.ecGtmpC          = ecGtmpC_;
+    outStatus.lastNotifyCode   = lastNotifyCode_;
+    outStatus.lastEventCode    = lastEventCode_;
+    outStatus.hotkeyCount      = hotkeyCount_;
+    outStatus.changeSeq        = changeSeq_;
+    outStatus.triggerSource    = triggerSource_;
+    outStatus.perfMode         = perfMode_;
+    outStatus.lastChangeKind   = lastChangeKind_;
+    outStatus.pl1Milliwatts    = pl1Milliwatts_;
+    outStatus.coolingMapPacked = packCoolingMapLocked();
 
     uint32_t flags = 0u;
     if (tfn1_)                                                           flags |= kLGFanFlagTfn1Ready;
@@ -663,37 +962,53 @@ void LGGramFan::fillStatusLocked(LGGramFanStatus &outStatus) const {
     if (atomic_load_explicit(&vsmcRegistered_, memory_order_relaxed))    flags |= kLGFanFlagVsmcRegistered;
     if (acPresent_)                                                      flags |= kLGFanFlagAcPresent;
     if (lowApplied_)                                                     flags |= kLGFanFlagLowApplied;
+    if (raplMsrReadable_ && !raplMsrLocked_)                             flags |= kLGFanFlagRaplMsrWritable;
+    if (raplMmioReadable_ && !raplMmioLocked_)                           flags |= kLGFanFlagRaplMmioWritable;
     outStatus.flags = flags;
 }
 
 void LGGramFan::fillDiagLocked(LGGramFanDiag &outDiag) const {
     memset(&outDiag, 0, sizeof(outDiag));
-    outDiag.version           = LGGRAM_FAN_API_VERSION;
-    outDiag.fstKr             = static_cast<int32_t>(fstKr_);
-    outDiag.fstRawRpm         = fstRawRpm_;
-    outDiag.fstRawTier        = fstRawTier_;
-    outDiag.rpmSourceConfig   = rpmSourceConfig_;
-    outDiag.rpmSourceActive   = rpmSourceActive_;
-    outDiag.rpmCustomOffset   = rpmCustomOffset_;
-    outDiag.bootEnforceCount  = bootEnforceCount_;
-    outDiag.anyNotifyCount    = anyNotifyCount_;
-    outDiag.lastRawNotifyCode = lastRawNotifyCode_;
-    outDiag.ec73Fnlk          = ec73Fnlk_;
-    outDiag.ecAADptf          = ecAADptf_;
-    outDiag.ecAECfsh          = ecAECfsh_;
-    outDiag.ecAFCfsp          = ecAFCfsp_;
-    outDiag.ecB4FspdLo        = ecB4FspdLo_;
-    outDiag.ecB5FspdHi        = ecB5FspdHi_;
-    outDiag.ecC2Fmod          = ecC2Fmod_;
-    outDiag.ecCARpm2          = ecCARpm2_;
-    outDiag.ecCBFrpm          = ecCBFrpm_;
-    outDiag.ecCETmod          = ecCETmod_;
-    outDiag.ecE4Fnkn          = ecE4Fnkn_;
-    outDiag.ecE7Fnst          = ecE7Fnst_;
+    outDiag.version            = LGGRAM_FAN_API_VERSION;
+    outDiag.fstKr              = static_cast<int32_t>(fstKr_);
+    outDiag.fstRawRpm          = fstRawRpm_;
+    outDiag.fstRawTier         = fstRawTier_;
+    outDiag.rpmSourceConfig    = rpmSourceConfig_;
+    outDiag.rpmSourceActive    = rpmSourceActive_;
+    outDiag.rpmCustomOffset    = rpmCustomOffset_;
+    outDiag.bootEnforceCount   = bootEnforceCount_;
+    outDiag.anyNotifyCount     = anyNotifyCount_;
+    outDiag.lastRawNotifyCode  = lastRawNotifyCode_;
+    outDiag.ec73Fnlk           = ec73Fnlk_;
+    outDiag.ecAADptf           = ecAADptf_;
+    outDiag.ecAECfsh           = ecAECfsh_;
+    outDiag.ecAFCfsp           = ecAFCfsp_;
+    outDiag.ecB4FspdLo         = ecB4FspdLo_;
+    outDiag.ecB5FspdHi         = ecB5FspdHi_;
+    outDiag.ecC2Fmod           = ecC2Fmod_;
+    outDiag.ecCARpm2           = ecCARpm2_;
+    outDiag.ecCBFrpm           = ecCBFrpm_;
+    outDiag.ecCETmod           = ecCETmod_;
+    outDiag.ecE4Fnkn           = ecE4Fnkn_;
+    outDiag.ecE7Fnst           = ecE7Fnst_;
+    outDiag.raplPowerUnitShift = raplPowerUnitShift_;
+
+    uint32_t rFlags = 0u;
+    if (raplMsrReadable_)  rFlags |= kLGFanRaplMsrReadable;
+    if (raplMsrLocked_)    rFlags |= kLGFanRaplMsrLocked;
+    if (raplMmioReadable_) rFlags |= kLGFanRaplMmioReadable;
+    if (raplMmioLocked_)   rFlags |= kLGFanRaplMmioLocked;
+    if (raplMcFound_)      rFlags |= kLGFanRaplMcFound;
+    outDiag.raplFlags       = rFlags;
+    outDiag.mchbarPhysLo    = static_cast<uint32_t>(mchbarPhys_ & 0xFFFFFFFFULL);
+    outDiag.msr610Boot      = msr610Boot_;
+    outDiag.msr610Current   = msr610Current_;
+    outDiag.mmio59A0Boot    = mmio59A0Boot_;
+    outDiag.mmio59A0Current = mmio59A0Current_;
 }
 
-IOReturn LGGramFan::applyModeLocked(uint32_t mode, uint32_t trigger, bool isHotkey,
-                                    bool notifyClients) {
+IOReturn LGGramFan::applyCoolingModeLocked(uint32_t mode, uint32_t trigger, bool isHotkey,
+                                           bool notifyClients) {
     if (!lgGramFanIsValidMode(mode)) {
         return kIOReturnBadArgument;
     }
@@ -703,8 +1018,10 @@ IOReturn LGGramFan::applyModeLocked(uint32_t mode, uint32_t trigger, bool isHotk
               mode, lgGramFanModeToFslLevel(mode), kr);
     }
 
-    desiredMode_   = mode;
-    triggerSource_ = trigger;
+    coolingForPerf_[perfMode_] = mode;
+    desiredMode_               = mode;
+    lastChangeKind_            = kLGFanChangeCooling;
+    triggerSource_             = trigger;
     changeSeq_++;
     if (isHotkey) {
         hotkeyCount_++;
@@ -718,11 +1035,93 @@ IOReturn LGGramFan::applyModeLocked(uint32_t mode, uint32_t trigger, bool isHotk
     return kr;
 }
 
+IOReturn LGGramFan::applyPerfModeLocked(uint32_t perfMode, uint32_t trigger, bool isHotkey,
+                                        bool notifyClients) {
+    if (!lgGramFanIsValidPerfMode(perfMode)) {
+        return kIOReturnBadArgument;
+    }
+
+    perfMode_ = perfMode;
+    applyRaplForPerfModeLocked(perfMode_);
+
+    const uint32_t targetCool = coolingForPerf_[perfMode_];
+    const IOReturn kr = evaluateFsl(targetCool);
+    if (kr != kIOReturnSuccess) {
+        IOLog("LGGramFan: TFN2._FSL(mode=%u level=%u) failed during perf switch: 0x%x\n",
+              targetCool, lgGramFanModeToFslLevel(targetCool), kr);
+    }
+
+    desiredMode_    = targetCool;
+    lastChangeKind_ = kLGFanChangePerformance;
+    triggerSource_  = trigger;
+    changeSeq_++;
+    if (isHotkey) {
+        hotkeyCount_++;
+    }
+
+    refreshTelemetryLocked();
+
+    IOLog("LGGramFan: perfMode=%u coolMode=%u (DFAN=0x%02x) PL1=%umW PL2=%uW trigger=%u\n",
+          perfMode_, desiredMode_, dfanRaw_, pl1Milliwatts_, pl2Watts_, triggerSource_);
+
+    if (notifyClients) {
+        notifyAsyncClientsLocked();
+    }
+    return kr;
+}
+
+bool LGGramFan::hasActiveAsyncClientLocked() const {
+    for (uint32_t i = 0u; i < kLGFanMaxClients; ++i) {
+        if (clients_[i] && clients_[i]->hasAsyncLocked()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LGGramFan::notifyFirstAsyncClientLocked(uint32_t changeKind, uint32_t trigger) {
+    io_user_reference_t args[kLGFanAsyncArgCount] {};
+    lgGramFanPackAsyncArgs(desiredMode_,
+                           perfMode_,
+                           changeKind,
+                           pl1Milliwatts_,
+                           pl2Watts_,
+                           fanRpm_,
+                           dfanRaw_,
+                           packCoolingMapLocked(),
+                           cpuPkgTempC_,
+                           ecTmp1C_,
+                           ecTmp2C_,
+                           trigger,
+                           changeSeq_,
+                           args);
+
+    for (uint32_t i = 0u; i < kLGFanMaxClients; ++i) {
+        LGGramFanUserClient *client = clients_[i];
+        if (!client || !client->hasAsyncLocked()) {
+            continue;
+        }
+        const IOReturn kr = client->deliverAsyncNotificationLocked(args, kLGFanAsyncArgCount);
+        if (kr == MACH_SEND_INVALID_DEST) {
+            IOLog("LGGramFan: dropping stale async wake port for client slot %u\n", i);
+            client->clearAsyncRefLocked();
+            continue;
+        }
+        return (kr == kIOReturnSuccess);
+    }
+    return false;
+}
+
 void LGGramFan::notifyAsyncClientsLocked() {
     io_user_reference_t args[kLGFanAsyncArgCount] {};
     lgGramFanPackAsyncArgs(desiredMode_,
+                           perfMode_,
+                           lastChangeKind_,
+                           pl1Milliwatts_,
+                           pl2Watts_,
                            fanRpm_,
                            dfanRaw_,
+                           packCoolingMapLocked(),
                            cpuPkgTempC_,
                            ecTmp1C_,
                            ecTmp2C_,
@@ -757,6 +1156,21 @@ void LGGramFan::pollTimerFired() {
     if (stopping_ || isSleeping_) {
         return;
     }
+
+    if (!raplMcFound_ && raplMcRetryTicks_ > 0u) {
+        raplMcRetryTicks_--;
+        initRaplMchbarLocked();
+        if (raplMcFound_) {
+            IOLog("LGGramFan: deferred MC@0 discovered: mchbar=0x%llx mmio59A0=0x%llx(locked=%u)\n",
+                  static_cast<unsigned long long>(mchbarPhys_),
+                  static_cast<unsigned long long>(mmio59A0Boot_),
+                  raplMmioLocked_ ? 1u : 0u);
+            if (perfMode_ != kLGFanPerfBalanced) {
+                applyRaplForPerfModeLocked(perfMode_);
+            }
+        }
+    }
+
     refreshTelemetryLocked();
 
     if (lgGramFanEnforceTick(enforceState_, desiredMode_, dfanRaw_)) {
@@ -819,13 +1233,16 @@ IOReturn LGGramFan::setPowerStateLocked(unsigned long powerStateOrdinal) {
     isSleeping_ = false;
 
     if (wasSleeping) {
-        // Re-enable XINI hotkey notifications after wake
+        // 1. Re-enable XINI hotkey notifications after wake
         const IOReturn orepKr = evaluateOrep(true);
         if (orepKr != kIOReturnSuccess) {
             IOLog("LGGramFan: wake XINI.OREP(4, 1) failed: 0x%x\n", orepKr);
         }
 
-        // Check EC DFAN (0xCF) and restore desiredMode_ if firmware reset it
+        // 2. Re-apply active Performance Mode RAPL limits (MSR 0x610 + MCHBAR 0x59A0)
+        applyRaplForPerfModeLocked(perfMode_);
+
+        // 3. Check EC DFAN (0xCF) and restore desiredMode_ if firmware reset it
         const uint32_t expectedDfan = lgGramFanModeToDfanByte(desiredMode_);
         uint32_t currentDfan = 0xFFu;
         const IOReturn dfanKr = evaluateEcrx(kLGFanEcRegDfan, currentDfan);
@@ -833,12 +1250,12 @@ IOReturn LGGramFan::setPowerStateLocked(unsigned long powerStateOrdinal) {
             bootEnforceCount_++;
             IOLog("LGGramFan: wake restore DFAN=0x%02x (kr=0x%x) -> re-applying mode %u (0x%02x)\n",
                   currentDfan, dfanKr, desiredMode_, expectedDfan);
-            (void)applyModeLocked(desiredMode_, kLGFanTriggerWake, false, true);
+            (void)applyCoolingModeLocked(desiredMode_, kLGFanTriggerWake, false, true);
         } else {
             refreshTelemetryLocked();
         }
 
-        // Arm 12s (6 * 2s) post-wake enforce guard in case EC resets DFAN after wake
+        // 4. Arm 12s (6 * 2s) post-wake enforce guard in case EC resets DFAN after wake
         lgGramFanEnforceOnWake(enforceState_);
     }
 
@@ -905,7 +1322,7 @@ IOReturn LGGramFan::handleAcpiNotifyLocked(uint32_t notifyCode) {
 
     uint32_t trigger = kLGFanTriggerOther;
     if (!lgGramFanClassifyHotkey(notifyCode, eventCode, trigger)) {
-        // Rate-limited diagnostic log for non-fan XINI WMI events
+        // Rate-limited diagnostic log for non-fan XINI WMI events (including removed Fn+Q 0x30010051)
         if (unknownLogCount_ < 16u ||
             ((notifyCode != lastUnknownNotify_ || eventCode != lastUnknownEvent_) &&
              unknownLogCount_ < 128u)) {
@@ -928,15 +1345,34 @@ IOReturn LGGramFan::handleAcpiNotifyLocked(uint32_t notifyCode) {
     }
     lastHotkeyNs_ = nowNs;
 
-    // User triggered mode cycle via hotkey: disarm boot/wake enforce guard
+    if (trigger == kLGFanTriggerHotkeyFnF9) {
+        // Fn+F9 (0x0F020000): directly cycle Cooling Mode for current Performance Mode
+        lgGramFanEnforceOnUserChange(enforceState_);
+        const uint32_t oldCool  = desiredMode_;
+        const uint32_t nextCool = lgGramFanNextMode(oldCool);
+        IOLog("LGGramFan: ACPI Fn+F9 (0x%x/0x%08x) -> cycling cooling %u -> %u (perf=%u)\n",
+              notifyCode, eventCode, oldCool, nextCool, perfMode_);
+        (void)applyCoolingModeLocked(nextCool, kLGFanTriggerHotkeyFnF9, true, true);
+        return kIOReturnSuccess;
+    }
+
+    // Fn+F1 (0x0F070002 / fallbacks):
+    // If an active async HUD client is connected, delegate RawFnF1 to the FIRST active client so
+    // it can inspect live Option/Shift/Control modifier keys and call CyclePerfMode or CycleMode.
+    if (hasActiveAsyncClientLocked() &&
+        notifyFirstAsyncClientLocked(kLGFanChangeRawFnF1, kLGFanTriggerHotkeyFnF1)) {
+        IOLog("LGGramFan: ACPI Fn+F1 (0x%x/0x%08x) -> delegated RawFnF1 to HUD client\n",
+              notifyCode, eventCode);
+        return kIOReturnSuccess;
+    }
+
+    // No active HUD client connected (e.g., login screen): directly cycle Performance Mode in kernel
     lgGramFanEnforceOnUserChange(enforceState_);
-
-    const uint32_t oldMode = desiredMode_;
-    const uint32_t newMode = lgGramFanNextMode(oldMode);
-    IOLog("LGGramFan: ACPI notify=0x%x event=0x%08x -> cycling mode %u -> %u\n",
-          notifyCode, eventCode, oldMode, newMode);
-
-    (void)applyModeLocked(newMode, trigger, true, true);
+    const uint32_t oldPerf  = perfMode_;
+    const uint32_t nextPerf = lgGramPerfNextMode(oldPerf);
+    IOLog("LGGramFan: ACPI Fn+F1 (0x%x/0x%08x, no HUD) -> cycling perf %u -> %u (cool=%u)\n",
+          notifyCode, eventCode, oldPerf, nextPerf, coolingForPerf_[nextPerf]);
+    (void)applyPerfModeLocked(nextPerf, kLGFanTriggerHotkeyFnF1, true, false);
     return kIOReturnSuccess;
 }
 
@@ -1072,14 +1508,15 @@ IOReturn LGGramFan::handleGetStatus(LGGramFanStatus &outStatus) {
     return commandGate_->runAction(getStatusAction, &outStatus);
 }
 
-IOReturn LGGramFan::handleSetMode(uint32_t mode, bool notifyHud, LGGramFanStatus &outStatus) {
+IOReturn LGGramFan::handleSetMode(uint32_t mode, bool notifyHud, uint32_t triggerSource,
+                                  LGGramFanStatus &outStatus) {
     if (!commandGate_ || stopping_) {
         return kIOReturnNotReady;
     }
-    if (!lgGramFanIsValidMode(mode)) {
+    if (!lgGramFanIsValidMode(mode) || triggerSource > kLGFanTriggerOther) {
         return kIOReturnBadArgument;
     }
-    SetModeArgs args { mode, notifyHud, &outStatus };
+    SetModeArgs args { mode, notifyHud, triggerSource, &outStatus };
     return commandGate_->runAction(setModeAction, &args);
 }
 
@@ -1143,6 +1580,43 @@ IOReturn LGGramFan::handleGetDiag(LGGramFanDiag &outDiag) {
     return commandGate_->runAction(getDiagAction, &outDiag);
 }
 
+IOReturn LGGramFan::handleSetPerfMode(uint32_t perfMode, bool notifyHud, uint32_t triggerSource,
+                                      LGGramFanStatus &outStatus) {
+    if (!commandGate_ || stopping_) {
+        return kIOReturnNotReady;
+    }
+    if (!lgGramFanIsValidPerfMode(perfMode) || triggerSource > kLGFanTriggerOther) {
+        return kIOReturnBadArgument;
+    }
+    SetPerfModeArgs args { perfMode, notifyHud, triggerSource, &outStatus };
+    return commandGate_->runAction(setPerfModeAction, &args);
+}
+
+IOReturn LGGramFan::handleCyclePerfMode(bool notifyHud, uint32_t triggerSource,
+                                        LGGramFanStatus &outStatus) {
+    if (!commandGate_ || stopping_) {
+        return kIOReturnNotReady;
+    }
+    if (triggerSource > kLGFanTriggerOther) {
+        return kIOReturnBadArgument;
+    }
+    CyclePerfModeArgs args { notifyHud, triggerSource, &outStatus };
+    return commandGate_->runAction(cyclePerfModeAction, &args);
+}
+
+IOReturn LGGramFan::handleSetPerfCoolingMap(uint32_t perfMode, uint32_t coolMode,
+                                            bool applyIfCurrent, bool notifyHud,
+                                            LGGramFanStatus &outStatus) {
+    if (!commandGate_ || stopping_) {
+        return kIOReturnNotReady;
+    }
+    if (!lgGramFanIsValidPerfMode(perfMode) || !lgGramFanIsValidMode(coolMode)) {
+        return kIOReturnBadArgument;
+    }
+    SetPerfCoolingMapArgs args { perfMode, coolMode, applyIfCurrent, notifyHud, &outStatus };
+    return commandGate_->runAction(setPerfCoolingMapAction, &args);
+}
+
 IOReturn LGGramFan::attachClientAction(OSObject *owner, void *arg0, void *, void *, void *) {
     LGGramFan *self = OSDynamicCast(LGGramFan, owner);
     LGGramFanUserClient *client = static_cast<LGGramFanUserClient *>(arg0);
@@ -1198,8 +1672,9 @@ IOReturn LGGramFan::setModeAction(OSObject *owner, void *arg0, void *, void *, v
         return kIOReturnNotReady;
     }
     lgGramFanEnforceOnUserChange(self->enforceState_);
+    const bool isHotkey = lgGramFanIsHotkeyTrigger(args->triggerSource);
     const IOReturn kr =
-        self->applyModeLocked(args->mode, kLGFanTriggerCli, false, args->notifyHud);
+        self->applyCoolingModeLocked(args->mode, args->triggerSource, isHotkey, args->notifyHud);
     self->fillStatusLocked(*args->outStatus);
     return kr;
 }
@@ -1211,11 +1686,10 @@ IOReturn LGGramFan::cycleModeAction(OSObject *owner, void *arg0, void *, void *,
         return kIOReturnNotReady;
     }
     lgGramFanEnforceOnUserChange(self->enforceState_);
-    const bool isHotkey = (args->triggerSource == kLGFanTriggerHotkeyFnF1 ||
-                           args->triggerSource == kLGFanTriggerHotkeyFnQ);
+    const bool isHotkey = lgGramFanIsHotkeyTrigger(args->triggerSource);
     const uint32_t nextMode = lgGramFanNextMode(self->desiredMode_);
     const IOReturn kr =
-        self->applyModeLocked(nextMode, args->triggerSource, isHotkey, args->notifyHud);
+        self->applyCoolingModeLocked(nextMode, args->triggerSource, isHotkey, args->notifyHud);
     self->fillStatusLocked(*args->outStatus);
     return kr;
 }
@@ -1291,9 +1765,59 @@ IOReturn LGGramFan::getDiagAction(OSObject *owner, void *arg0, void *, void *, v
         return kIOReturnNotReady;
     }
     if (!self->isSleeping_) {
+        if (!self->raplMcFound_) {
+            self->initRaplMchbarLocked();
+        }
         self->refreshTelemetryLocked();
         self->refreshDiagEcBytesLocked();
     }
     self->fillDiagLocked(*outDiag);
     return kIOReturnSuccess;
+}
+
+IOReturn LGGramFan::setPerfModeAction(OSObject *owner, void *arg0, void *, void *, void *) {
+    LGGramFan *self = OSDynamicCast(LGGramFan, owner);
+    SetPerfModeArgs *args = static_cast<SetPerfModeArgs *>(arg0);
+    if (!self || !args || !args->outStatus || self->stopping_) {
+        return kIOReturnNotReady;
+    }
+    lgGramFanEnforceOnUserChange(self->enforceState_);
+    const bool isHotkey = lgGramFanIsHotkeyTrigger(args->triggerSource);
+    const IOReturn kr =
+        self->applyPerfModeLocked(args->perfMode, args->triggerSource, isHotkey, args->notifyHud);
+    self->fillStatusLocked(*args->outStatus);
+    return kr;
+}
+
+IOReturn LGGramFan::cyclePerfModeAction(OSObject *owner, void *arg0, void *, void *, void *) {
+    LGGramFan *self = OSDynamicCast(LGGramFan, owner);
+    CyclePerfModeArgs *args = static_cast<CyclePerfModeArgs *>(arg0);
+    if (!self || !args || !args->outStatus || self->stopping_) {
+        return kIOReturnNotReady;
+    }
+    lgGramFanEnforceOnUserChange(self->enforceState_);
+    const bool isHotkey = lgGramFanIsHotkeyTrigger(args->triggerSource);
+    const uint32_t nextPerf = lgGramPerfNextMode(self->perfMode_);
+    const IOReturn kr =
+        self->applyPerfModeLocked(nextPerf, args->triggerSource, isHotkey, args->notifyHud);
+    self->fillStatusLocked(*args->outStatus);
+    return kr;
+}
+
+IOReturn LGGramFan::setPerfCoolingMapAction(OSObject *owner, void *arg0, void *, void *, void *) {
+    LGGramFan *self = OSDynamicCast(LGGramFan, owner);
+    SetPerfCoolingMapArgs *args = static_cast<SetPerfCoolingMapArgs *>(arg0);
+    if (!self || !args || !args->outStatus || self->stopping_) {
+        return kIOReturnNotReady;
+    }
+    self->coolingForPerf_[args->perfMode] = args->coolMode;
+    IOReturn kr = kIOReturnSuccess;
+    if (args->applyIfCurrent && args->perfMode == self->perfMode_) {
+        lgGramFanEnforceOnUserChange(self->enforceState_);
+        kr = self->applyCoolingModeLocked(args->coolMode, kLGFanTriggerCli, false, args->notifyHud);
+    } else if (!self->isSleeping_) {
+        self->refreshTelemetryLocked();
+    }
+    self->fillStatusLocked(*args->outStatus);
+    return kr;
 }

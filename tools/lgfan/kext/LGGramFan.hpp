@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// LGGramFan.hpp — Kernel driver & IOUserClient declarations for LG gram 16Z90RS fan control.
+// LGGramFan.hpp — Kernel driver & IOUserClient declarations for LG gram 16Z90RS (v0.3.0 / API v3).
 
 #ifndef LG_GRAM_FAN_HPP
 #define LG_GRAM_FAN_HPP
 
 #include <IOKit/IOCommandGate.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <IOKit/pci/IOPCIDevice.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <stdatomic.h>
 
@@ -35,7 +37,8 @@ public:
     void     detachUserClient(LGGramFanUserClient *client);
 
     IOReturn handleGetStatus(LGGramFanStatus &outStatus);
-    IOReturn handleSetMode(uint32_t mode, bool notifyHud, LGGramFanStatus &outStatus);
+    IOReturn handleSetMode(uint32_t mode, bool notifyHud, uint32_t triggerSource,
+                           LGGramFanStatus &outStatus);
     IOReturn handleCycleMode(bool notifyHud, uint32_t triggerSource, LGGramFanStatus &outStatus);
     IOReturn registerClientAsync(LGGramFanUserClient *client,
                                  const io_user_reference_t *asyncRef,
@@ -44,6 +47,13 @@ public:
     IOReturn handleReadEcRange(uint32_t startOffset, uint32_t length, uint8_t *outBuf);
     IOReturn handleSetRpmConfig(uint32_t source, uint32_t ecOffset, LGGramFanStatus &outStatus);
     IOReturn handleGetDiag(LGGramFanDiag &outDiag);
+    IOReturn handleSetPerfMode(uint32_t perfMode, bool notifyHud, uint32_t triggerSource,
+                               LGGramFanStatus &outStatus);
+    IOReturn handleCyclePerfMode(bool notifyHud, uint32_t triggerSource,
+                                 LGGramFanStatus &outStatus);
+    IOReturn handleSetPerfCoolingMap(uint32_t perfMode, uint32_t coolMode,
+                                     bool applyIfCurrent, bool notifyHud,
+                                     LGGramFanStatus &outStatus);
 
     void markVsmcRegistered();
 
@@ -61,12 +71,29 @@ private:
     void    probeCpuTjMax();
     int32_t readCpuPkgTempC() const;
 
+    // Intel RAPL (MSR 0x610 + MCHBAR 0x59A0)
+    void    initRaplLocked();
+    void    initRaplMchbarLocked();
+    bool    readRaplMmio64Locked(uint64_t &outVal) const;
+    void    writeRaplMmio64Locked(uint64_t val);
+    void    writeRaplMsr64Locked(uint64_t val);
+    void    refreshRaplLiveLocked();
+    void    updateRaplPowerCacheLocked();
+    void    applyRaplForPerfModeLocked(uint32_t perfMode);
+    void    restoreBootRaplLocked();
+
     // Gated internal state transitions (must hold workLoop_ / commandGate_)
+    uint32_t packCoolingMapLocked() const;
     void     refreshTelemetryLocked();
     void     refreshDiagEcBytesLocked();
     void     fillStatusLocked(LGGramFanStatus &outStatus) const;
     void     fillDiagLocked(LGGramFanDiag &outDiag) const;
-    IOReturn applyModeLocked(uint32_t mode, uint32_t trigger, bool isHotkey, bool notifyClients);
+    IOReturn applyCoolingModeLocked(uint32_t mode, uint32_t trigger, bool isHotkey,
+                                    bool notifyClients);
+    IOReturn applyPerfModeLocked(uint32_t perfMode, uint32_t trigger, bool isHotkey,
+                                 bool notifyClients);
+    bool     hasActiveAsyncClientLocked() const;
+    bool     notifyFirstAsyncClientLocked(uint32_t changeKind, uint32_t trigger);
     void     notifyAsyncClientsLocked();
 
     // Static trampolines for IOWorkLoop / IOCommandGate / VirtualSMC
@@ -89,6 +116,9 @@ private:
     static IOReturn readEcRangeAction(OSObject *owner, void *arg0, void *, void *, void *);
     static IOReturn setRpmConfigAction(OSObject *owner, void *arg0, void *, void *, void *);
     static IOReturn getDiagAction(OSObject *owner, void *arg0, void *, void *, void *);
+    static IOReturn setPerfModeAction(OSObject *owner, void *arg0, void *, void *, void *);
+    static IOReturn cyclePerfModeAction(OSObject *owner, void *arg0, void *, void *, void *);
+    static IOReturn setPerfCoolingMapAction(OSObject *owner, void *arg0, void *, void *, void *);
     static IOReturn stopPrepAction(OSObject *owner, void *, void *, void *, void *);
 
     static bool vsmcNotificationHandler(void *sensors, void *refCon, IOService *vsmc, IONotifier *notifier);
@@ -98,6 +128,10 @@ private:
     IOACPIPlatformDevice *tfn1_ {nullptr};
     IOACPIPlatformDevice *tfn2_ {nullptr};
     IOACPIPlatformDevice *lgec_ {nullptr};
+
+    // MCHBAR MMIO mapping for PACKAGE_RAPL_LIMIT (0x59A0)
+    IOMemoryDescriptor   *mchbarDesc_ {nullptr};
+    IOMemoryMap          *mchbarMap_  {nullptr};
 
     // Serialization & periodic polling
     IOWorkLoop         *workLoop_     {nullptr};
@@ -123,6 +157,29 @@ private:
     uint32_t hotkeyCount_       {0u};
     uint32_t changeSeq_         {0u};
     uint32_t triggerSource_     {kLGFanTriggerBoot};
+
+    // v0.3.0 Performance mode, per-perf remembered cooling map, and RAPL state
+    uint32_t perfMode_          {kLGFanPerfBalanced};
+    uint32_t lastChangeKind_    {kLGFanChangeCooling};
+    uint32_t coolingForPerf_[kLGFanPerfCount] {
+        kLGFanModeLow, kLGFanModeLow, kLGFanModeHigh
+    };
+
+    uint32_t raplPowerUnitShift_ {3u};
+    bool     raplMsrReadable_    {false};
+    bool     raplMsrLocked_      {false};
+    bool     raplMmioReadable_   {false};
+    bool     raplMmioLocked_     {false};
+    bool     raplMcFound_        {false};
+    uint32_t raplMcRetryTicks_   {0u};
+
+    uint64_t mchbarPhys_         {0ULL};
+    uint64_t msr610Boot_         {0ULL};
+    uint64_t msr610Current_      {0ULL};
+    uint64_t mmio59A0Boot_       {0ULL};
+    uint64_t mmio59A0Current_    {0ULL};
+    uint32_t pl1Milliwatts_      {0u};
+    uint32_t pl2Watts_           {0u};
 
     // v0.2.0 RPM resolution, boot/wake enforce guard, and diagnostics
     IOReturn fstKr_             {kIOReturnNotReady};

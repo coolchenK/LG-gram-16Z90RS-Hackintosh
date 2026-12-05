@@ -16,13 +16,14 @@
 #include <functional>
 #include <string>
 
-static constexpr CGFloat kHudWidth        = 410.0;
-static constexpr CGFloat kHudHeight       = 164.0;
-static constexpr CGFloat kHudCornerRadius = 22.0;
-static constexpr NSTimeInterval kHudDefaultDuration = 2.4;
-static constexpr NSTimeInterval kHudShowAnimDuration = 0.14;
-static constexpr NSTimeInterval kHudFadeOutDuration  = 0.35;
+static constexpr CGFloat kHudWidth             = 424.0;
+static constexpr CGFloat kHudHeight            = 172.0;
+static constexpr CGFloat kHudCornerRadius      = 22.0;
+static constexpr NSTimeInterval kHudDefaultDuration   = 2.4;
+static constexpr NSTimeInterval kHudShowAnimDuration  = 0.14;
+static constexpr NSTimeInterval kHudFadeOutDuration   = 0.35;
 static constexpr NSTimeInterval kHudRotorSpinDuration = 0.50;
+static constexpr uint64_t kFnF1DebounceNs             = 250ULL * 1000000ULL;
 
 namespace {
 
@@ -31,38 +32,74 @@ struct ModeVisualSpec {
     CGFloat  r, g, b;
     CGFloat  spinDegrees;
     uint32_t barLevel;
+    uint32_t barCount;
     const char *titleZh;
     const char *badgeEn;
     const char *subtitleZh;
     const char *segmentLabel;
 };
 
-ModeVisualSpec specForMode(uint32_t mode) {
-    switch (mode) {
+CGFloat spinDegreesForCoolingMode(uint32_t coolMode) {
+    switch (coolMode) {
+        case kLGFanModeLow:    return 120.0;
+        case kLGFanModeSilent: return 240.0;
+        case kLGFanModeNormal: return 360.0;
+        case kLGFanModeHigh:   return 540.0;
+        default:               return 240.0;
+    }
+}
+
+ModeVisualSpec specForCoolingMode(uint32_t coolMode) {
+    switch (coolMode) {
         case kLGFanModeLow:
             // Ice Blue #38BDF8
-            return { kLGFanModeLow, 0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0, 120.0, 1u,
+            return { kLGFanModeLow, 0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0, 120.0, 1u, 4u,
                      lgFanModeTitleZh(kLGFanModeLow), lgFanModeBadgeEn(kLGFanModeLow),
                      lgFanModeSubtitleZh(kLGFanModeLow), "极静 Low" };
         case kLGFanModeSilent:
             // Emerald #34D399
-            return { kLGFanModeSilent, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 240.0, 2u,
+            return { kLGFanModeSilent, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 240.0, 2u, 4u,
                      lgFanModeTitleZh(kLGFanModeSilent), lgFanModeBadgeEn(kLGFanModeSilent),
                      lgFanModeSubtitleZh(kLGFanModeSilent), "安静 Silent" };
         case kLGFanModeNormal:
             // Silver White #E2E8F0
-            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 360.0, 3u,
+            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 360.0, 3u, 4u,
                      lgFanModeTitleZh(kLGFanModeNormal), lgFanModeBadgeEn(kLGFanModeNormal),
                      lgFanModeSubtitleZh(kLGFanModeNormal), "标准 Normal" };
         case kLGFanModeHigh:
             // Vibrant Orange #FB923C
-            return { kLGFanModeHigh, 0xFB / 255.0, 0x92 / 255.0, 0x3C / 255.0, 540.0, 4u,
+            return { kLGFanModeHigh, 0xFB / 255.0, 0x92 / 255.0, 0x3C / 255.0, 540.0, 4u, 4u,
                      lgFanModeTitleZh(kLGFanModeHigh), lgFanModeBadgeEn(kLGFanModeHigh),
-                     lgFanModeSubtitleZh(kLGFanModeHigh), "性能 High" };
+                     lgFanModeSubtitleZh(kLGFanModeHigh), "高性能 High" };
         default:
-            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 240.0, 1u,
-                     lgFanModeTitleZh(mode), lgFanModeBadgeEn(mode),
-                     lgFanModeSubtitleZh(mode), "未知" };
+            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 240.0, 1u, 4u,
+                     lgFanModeTitleZh(coolMode), lgFanModeBadgeEn(coolMode),
+                     lgFanModeSubtitleZh(coolMode), "未知" };
+    }
+}
+
+ModeVisualSpec specForPerfMode(uint32_t perfMode, uint32_t activeCoolingMode) {
+    const CGFloat rotorSpin = spinDegreesForCoolingMode(activeCoolingMode);
+    switch (perfMode) {
+        case kLGFanPerfEco:
+            // Mint/Emerald Green #34D399 (1/3 bars)
+            return { kLGFanPerfEco, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, rotorSpin, 1u, 3u,
+                     lgFanPerfModeTitleZh(kLGFanPerfEco), lgFanPerfModeBadgeEn(kLGFanPerfEco),
+                     lgFanPerfModeSubtitleZh(kLGFanPerfEco), "节能 Eco" };
+        case kLGFanPerfBalanced:
+            // LG Cyan-Blue #38BDF8 (2/3 bars)
+            return { kLGFanPerfBalanced, 0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0, rotorSpin, 2u, 3u,
+                     lgFanPerfModeTitleZh(kLGFanPerfBalanced), lgFanPerfModeBadgeEn(kLGFanPerfBalanced),
+                     lgFanPerfModeSubtitleZh(kLGFanPerfBalanced), "标准 Balanced" };
+        case kLGFanPerfPerformance:
+            // Crimson-Amber #F9603B (3/3 bars)
+            return { kLGFanPerfPerformance, 0xF9 / 255.0, 0x60 / 255.0, 0x3B / 255.0, rotorSpin, 3u, 3u,
+                     lgFanPerfModeTitleZh(kLGFanPerfPerformance), lgFanPerfModeBadgeEn(kLGFanPerfPerformance),
+                     lgFanPerfModeSubtitleZh(kLGFanPerfPerformance), "高性能 Performance" };
+        default:
+            return { kLGFanPerfBalanced, 0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0, rotorSpin, 2u, 3u,
+                     lgFanPerfModeTitleZh(perfMode), lgFanPerfModeBadgeEn(perfMode),
+                     lgFanPerfModeSubtitleZh(perfMode), "标准 Balanced" };
     }
 }
 
@@ -104,7 +141,7 @@ public:
         return (kr == KERN_SUCCESS && outSize == sizeof(LGGramFanDiag));
     }
 
-    bool cycleMode(bool notifyHud, uint32_t triggerSource, LGGramFanStatus *outStatus = nullptr) const {
+    bool cycleCoolingMode(bool notifyHud, uint32_t triggerSource, LGGramFanStatus *outStatus = nullptr) const {
         if (conn_ == IO_OBJECT_NULL) {
             return false;
         }
@@ -122,13 +159,73 @@ public:
             nullptr, nullptr,
             &st, &outSize);
         if (kr != KERN_SUCCESS) {
-            std::fprintf(stderr, "[lgfan-hud] CycleMode(trigger=%u) failed: 0x%08x\n",
+            std::fprintf(stderr, "[lgfan-hud] CycleCoolingMode(trigger=%u) failed: 0x%08x\n",
                          triggerSource, static_cast<unsigned int>(kr));
             std::fflush(stderr);
             return false;
         }
         if (outStatus && outSize == sizeof(LGGramFanStatus)) {
             *outStatus = st;
+        }
+        return true;
+    }
+
+    bool cyclePerfMode(bool notifyHud, uint32_t triggerSource, LGGramFanStatus *outStatus = nullptr) const {
+        if (conn_ == IO_OBJECT_NULL) {
+            return false;
+        }
+        LGGramFanStatus st{};
+        uint64_t inScalars[2] = {
+            notifyHud ? 1ULL : 0ULL,
+            static_cast<uint64_t>(triggerSource)
+        };
+        size_t outSize = sizeof(st);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdCyclePerfMode,
+            inScalars, 2,
+            nullptr, 0,
+            nullptr, nullptr,
+            &st, &outSize);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] CyclePerfMode(trigger=%u) failed: 0x%08x\n",
+                         triggerSource, static_cast<unsigned int>(kr));
+            std::fflush(stderr);
+            return false;
+        }
+        if (outStatus && outSize == sizeof(LGGramFanStatus)) {
+            *outStatus = st;
+        }
+        return true;
+    }
+
+    bool setPerfCoolingMap(uint32_t perfMode,
+                           uint32_t coolMode,
+                           bool applyIfCurrent,
+                           bool notifyHud) const {
+        if (conn_ == IO_OBJECT_NULL || !lgFanIsValidPerfMode(perfMode) || !lgFanIsValidMode(coolMode)) {
+            return false;
+        }
+        LGGramFanStatus st{};
+        uint64_t inScalars[4] = {
+            static_cast<uint64_t>(perfMode),
+            static_cast<uint64_t>(coolMode),
+            applyIfCurrent ? 1ULL : 0ULL,
+            notifyHud ? 1ULL : 0ULL
+        };
+        size_t outSize = sizeof(st);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdSetPerfCoolingMap,
+            inScalars, 4,
+            nullptr, 0,
+            nullptr, nullptr,
+            &st, &outSize);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] SetPerfCoolingMap(perf=%u, cool=%u) failed: 0x%08x\n",
+                         perfMode, coolMode, static_cast<unsigned int>(kr));
+            std::fflush(stderr);
+            return false;
         }
         return true;
     }
@@ -169,7 +266,6 @@ public:
             stop();
             return false;
         }
-        // Must drain iterator immediately to arm future notifications
         onFirstMatch(this, firstMatchIter_);
 
         // 2) Monitor service termination so we clean up if kext unloads
@@ -295,8 +391,8 @@ private:
             return;
         }
 
-        std::fprintf(stderr, "[lgfan-hud] Connected to %s and registered async HUD notifications\n",
-                     LGGRAM_FAN_SERVICE_NAME);
+        std::fprintf(stderr, "[lgfan-hud] Connected to %s (v%s API v%u) and registered async notifications\n",
+                     LGGRAM_FAN_SERVICE_NAME, LGGRAM_FAN_VERSION_STR, LGGRAM_FAN_API_VERSION);
         std::fflush(stderr);
 
         if (connCallback_) {
@@ -307,7 +403,6 @@ private:
     void disconnect(bool notify) {
         bool wasConnected = (conn_ != IO_OBJECT_NULL);
         if (wasConnected) {
-            // Best-effort unregister before closing user client
             (void)IOConnectCallScalarMethod(
                 conn_, kLGFanCmdUnregisterAsync, nullptr, 0, nullptr, nullptr);
             IOServiceClose(conn_);
@@ -328,16 +423,19 @@ private:
 };
 
 // ============================================================================
-// Zero-TCC, Zero-Polling Carbon Global Hotkey Handler for kVK_F1 (122)
+// Zero-TCC, Zero-Polling Carbon Global Hotkey Fallback for kVK_F1 (122)
+// Registers bare F1 + Option/Shift/Control+F1 when FNLK=1 or hotkey-f1=on
 // ============================================================================
 
 class LGFanCarbonF1HotKey {
 public:
-    using TriggerCallback = std::function<void()>;
+    using TriggerCallback = std::function<void(bool forceCooling)>;
 
-    static constexpr OSType   kHotKeySignature = 'LGFN';
-    static constexpr UInt32   kHotKeyIdF1      = 1u;
-    static constexpr uint64_t kDebounceNs      = 250ULL * 1000000ULL; // 250 ms
+    static constexpr OSType kHotKeySignature = 'LGFN';
+    static constexpr UInt32 kHotKeyIdBare    = 1u;
+    static constexpr UInt32 kHotKeyIdOpt     = 2u;
+    static constexpr UInt32 kHotKeyIdShift   = 3u;
+    static constexpr UInt32 kHotKeyIdCtrl    = 4u;
 
     explicit LGFanCarbonF1HotKey(TriggerCallback cb) : callback_(std::move(cb)) {}
     ~LGFanCarbonF1HotKey() { shutdown(); }
@@ -370,48 +468,64 @@ public:
     }
 
     bool setRegistered(bool wantRegistered, const char *reason) {
-        if (wantRegistered == (hotKeyRef_ != nullptr)) {
+        if (wantRegistered == registered_) {
             return true;
         }
         if (wantRegistered) {
             if (!ensureHandlerInstalled()) {
                 return false;
             }
-            EventHotKeyID hkId{};
-            hkId.signature = kHotKeySignature;
-            hkId.id        = kHotKeyIdF1;
+            struct Binding {
+                UInt32 id;
+                UInt32 mods;
+                bool   required;
+            };
+            const Binding bindings[4] = {
+                { kHotKeyIdBare,  0u,         true  },
+                { kHotKeyIdOpt,   optionKey,  false },
+                { kHotKeyIdShift, shiftKey,   false },
+                { kHotKeyIdCtrl,  controlKey, false }
+            };
 
-            OSStatus st = RegisterEventHotKey(
-                static_cast<UInt32>(kVK_F1), // 122: when EC FNLK=1, Fn+F1 sends bare kVK_F1
-                0u,                          // no modifiers
-                hkId,
-                GetApplicationEventTarget(),
-                0u,
-                &hotKeyRef_);
-            if (st != noErr) {
-                std::fprintf(stderr, "[lgfan-hud] RegisterEventHotKey(kVK_F1) failed: %d\n",
-                             static_cast<int>(st));
-                std::fflush(stderr);
-                hotKeyRef_ = nullptr;
-                return false;
+            for (size_t i = 0; i < 4; ++i) {
+                EventHotKeyID hkId{};
+                hkId.signature = kHotKeySignature;
+                hkId.id        = bindings[i].id;
+                OSStatus st = RegisterEventHotKey(
+                    static_cast<UInt32>(kVK_F1),
+                    bindings[i].mods,
+                    hkId,
+                    GetApplicationEventTarget(),
+                    0u,
+                    &hotKeyRefs_[i]);
+                if (st != noErr) {
+                    hotKeyRefs_[i] = nullptr;
+                    if (bindings[i].required) {
+                        std::fprintf(stderr, "[lgfan-hud] RegisterEventHotKey(kVK_F1, mods=0) failed: %d\n",
+                                     static_cast<int>(st));
+                        std::fflush(stderr);
+                        unregisterAllRefs();
+                        return false;
+                    }
+                }
             }
-            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey REGISTERED (kVK_F1=122, reason=%s)\n",
+
+            registered_ = true;
+            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey REGISTERED (kVK_F1=122 + Opt/Shift/Ctrl, reason=%s)\n",
                          reason ? reason : "policy");
             std::fflush(stderr);
             return true;
         }
 
-        if (hotKeyRef_) {
-            UnregisterEventHotKey(hotKeyRef_);
-            hotKeyRef_ = nullptr;
-            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey UNREGISTERED (reason=%s)\n",
-                         reason ? reason : "policy");
-            std::fflush(stderr);
-        }
+        unregisterAllRefs();
+        registered_ = false;
+        std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey UNREGISTERED (reason=%s)\n",
+                     reason ? reason : "policy");
+        std::fflush(stderr);
         return true;
     }
 
-    bool isRegistered() const { return hotKeyRef_ != nullptr; }
+    bool isRegistered() const { return registered_; }
 
     void shutdown() {
         setRegistered(false, "shutdown");
@@ -422,6 +536,15 @@ public:
     }
 
 private:
+    void unregisterAllRefs() {
+        for (size_t i = 0; i < 4; ++i) {
+            if (hotKeyRefs_[i]) {
+                UnregisterEventHotKey(hotKeyRefs_[i]);
+                hotKeyRefs_[i] = nullptr;
+            }
+        }
+    }
+
     static OSStatus onHotKeyPressed(EventHandlerCallRef /*nextHandler*/,
                                     EventRef theEvent,
                                     void *userData) {
@@ -439,27 +562,27 @@ private:
             sizeof(hkId),
             nullptr,
             &hkId);
-        if (st != noErr || hkId.signature != kHotKeySignature || hkId.id != kHotKeyIdF1) {
+        if (st != noErr || hkId.signature != kHotKeySignature ||
+            hkId.id < kHotKeyIdBare || hkId.id > kHotKeyIdCtrl) {
             return eventNotHandledErr;
         }
 
-        uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (self->lastFireNs_ != 0 && (nowNs - self->lastFireNs_) < kDebounceNs) {
-            return noErr;
-        }
-        self->lastFireNs_ = nowNs;
-
+        const bool forceCooling = (hkId.id != kHotKeyIdBare);
         if (self->callback_) {
-            self->callback_();
+            self->callback_(forceCooling);
         }
         return noErr;
     }
 
     TriggerCallback callback_;
-    EventHandlerRef handlerRef_ = nullptr;
-    EventHotKeyRef  hotKeyRef_  = nullptr;
-    uint64_t        lastFireNs_ = 0;
+    EventHandlerRef handlerRef_     = nullptr;
+    EventHotKeyRef  hotKeyRefs_[4]  = { nullptr, nullptr, nullptr, nullptr };
+    bool            registered_     = false;
 };
+
+// ============================================================================
+// CFPreferences Helpers (com.lggram.lgfan-hud)
+// ============================================================================
 
 uint32_t readF1HotkeyModePreference() {
     uint32_t mode = kLGFanF1ModeAuto;
@@ -484,13 +607,68 @@ uint32_t readF1HotkeyModePreference() {
             CFRelease(val);
         }
     }
-    if (key) {
-        CFRelease(key);
-    }
-    if (domain) {
-        CFRelease(domain);
-    }
+    if (key) CFRelease(key);
+    if (domain) CFRelease(domain);
     return mode;
+}
+
+bool readPersistedCoolingPref(uint32_t perfMode, uint32_t &outCoolMode) {
+    const char *keyCStr = lgFanPrefKeyForPerfMode(perfMode);
+    if (!keyCStr) {
+        return false;
+    }
+    CFStringRef domain = CFStringCreateWithCString(
+        kCFAllocatorDefault, kLGFanHudPrefsDomain, kCFStringEncodingUTF8);
+    CFStringRef key = CFStringCreateWithCString(
+        kCFAllocatorDefault, keyCStr, kCFStringEncodingUTF8);
+    bool found = false;
+    if (domain && key) {
+        CFPropertyListRef val = CFPreferencesCopyAppValue(key, domain);
+        if (val) {
+            if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+                int32_t numVal = -1;
+                if (CFNumberGetValue(static_cast<CFNumberRef>(val), kCFNumberSInt32Type, &numVal) &&
+                    numVal >= 0 && lgFanIsValidMode(static_cast<uint32_t>(numVal))) {
+                    outCoolMode = static_cast<uint32_t>(numVal);
+                    found = true;
+                }
+            } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
+                char buf[64] = {};
+                if (CFStringGetCString(static_cast<CFStringRef>(val),
+                                       buf, sizeof(buf), kCFStringEncodingUTF8)) {
+                    uint32_t parsed = kLGFanModeLow;
+                    if (lgFanParseMode(buf, parsed)) {
+                        outCoolMode = parsed;
+                        found = true;
+                    }
+                }
+            }
+            CFRelease(val);
+        }
+    }
+    if (key) CFRelease(key);
+    if (domain) CFRelease(domain);
+    return found;
+}
+
+void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
+    const char *keyCStr = lgFanPrefKeyForPerfMode(perfMode);
+    if (!keyCStr || !lgFanIsValidMode(coolMode)) {
+        return;
+    }
+    CFStringRef domain = CFStringCreateWithCString(
+        kCFAllocatorDefault, kLGFanHudPrefsDomain, kCFStringEncodingUTF8);
+    CFStringRef key = CFStringCreateWithCString(
+        kCFAllocatorDefault, keyCStr, kCFStringEncodingUTF8);
+    int32_t modeInt = static_cast<int32_t>(coolMode);
+    CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &modeInt);
+    if (domain && key && num) {
+        CFPreferencesSetAppValue(key, num, domain);
+        CFPreferencesAppSynchronize(domain);
+    }
+    if (num) CFRelease(num);
+    if (key) CFRelease(key);
+    if (domain) CFRelease(domain);
 }
 
 } // namespace
@@ -539,7 +717,6 @@ uint32_t readF1HotkeyModePreference() {
         CGContextSetRGBFillColor(ctx, self.accentR, self.accentG, self.accentB, 0.94);
         CGContextFillPath(ctx);
 
-        // Crisp subtle edge highlight for depth on dark HUD
         CGContextAddPath(ctx, blade);
         CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.22);
         CGContextSetLineWidth(ctx, 0.65);
@@ -647,11 +824,9 @@ uint32_t readF1HotkeyModePreference() {
     NSRect inset = NSInsetRect(self.bounds, 1.5, 1.5);
     NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:inset];
 
-    // Soft accent-tinted circle backdrop
     [srgbColor(_accentR, _accentG, _accentB, 0.16) setFill];
     [circle fill];
 
-    // Crisp luminous ring stroke
     [srgbColor(_accentR, _accentG, _accentB, 0.56) setStroke];
     circle.lineWidth = 1.5;
     [circle stroke];
@@ -697,7 +872,6 @@ uint32_t readF1HotkeyModePreference() {
         return;
     }
 
-    // Subtle radial ambient glow behind the left fan badge
     CGContextSaveGState(ctx);
     NSBezierPath *clipPath = [NSBezierPath bezierPathWithRoundedRect:self.bounds
                                                              xRadius:kHudCornerRadius
@@ -713,16 +887,16 @@ uint32_t readF1HotkeyModePreference() {
         const CGFloat locs[2] = { 0.0, 1.0 };
         CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
         if (grad) {
-            CGPoint glowCenter = CGPointMake(56.0, 104.0);
-            CGContextDrawRadialGradient(ctx, grad, glowCenter, 4.0, glowCenter, 130.0, 0);
+            CGPoint glowCenter = CGPointMake(56.0, 108.0);
+            CGContextDrawRadialGradient(ctx, grad, glowCenter, 4.0, glowCenter, 134.0, 0);
             CGGradientRelease(grad);
         }
         CGColorSpaceRelease(cs);
     }
 
-    // Subtle horizontal divider above the 4-segment bar
+    // Subtle horizontal divider above bottom segment bar
     [srgbColor(1.0, 1.0, 1.0, 0.11) setFill];
-    NSRectFillUsingOperation(NSMakeRect(20.0, 54.0, NSWidth(self.bounds) - 40.0, 0.75),
+    NSRectFillUsingOperation(NSMakeRect(20.0, 55.0, NSWidth(self.bounds) - 40.0, 0.75),
                              NSCompositingOperationSourceOver);
     CGContextRestoreGState(ctx);
 
@@ -739,22 +913,24 @@ uint32_t readF1HotkeyModePreference() {
 @end
 
 // ============================================================================
-// Compact 4-Bar Fan Speed Hint Indicator
+// Compact 3-Bar (Perf) / 4-Bar (Cooling) Level Indicator
 // ============================================================================
 
 @interface LGFanLevelBarsView : NSView {
     uint32_t _level;
+    uint32_t _count;
     CGFloat _accentR;
     CGFloat _accentG;
     CGFloat _accentB;
 }
-- (void)setLevel:(uint32_t)level r:(CGFloat)r g:(CGFloat)g b:(CGFloat)b;
+- (void)setLevel:(uint32_t)level count:(uint32_t)count r:(CGFloat)r g:(CGFloat)g b:(CGFloat)b;
 @end
 
 @implementation LGFanLevelBarsView
 
-- (void)setLevel:(uint32_t)level r:(CGFloat)r g:(CGFloat)g b:(CGFloat)b {
+- (void)setLevel:(uint32_t)level count:(uint32_t)count r:(CGFloat)r g:(CGFloat)g b:(CGFloat)b {
     _level = level;
+    _count = (count == 3u) ? 3u : 4u;
     _accentR = r;
     _accentG = g;
     _accentB = b;
@@ -763,12 +939,18 @@ uint32_t readF1HotkeyModePreference() {
 
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    const CGFloat barW = 3.5;
-    const CGFloat gap  = 2.5;
-    const CGFloat heights[4] = { 5.0, 8.0, 11.0, 14.0 };
-    for (uint32_t i = 0; i < 4; ++i) {
-        CGFloat x = static_cast<CGFloat>(i) * (barW + gap);
-        NSRect r = NSMakeRect(x, 1.0, barW, heights[i]);
+    const CGFloat barW = (_count == 3u) ? 4.5 : 3.5;
+    const CGFloat gap  = (_count == 3u) ? 3.0 : 2.5;
+    const CGFloat totalW = static_cast<CGFloat>(_count) * barW + static_cast<CGFloat>(_count - 1u) * gap;
+    const CGFloat startX = std::max<CGFloat>(0.0, NSWidth(self.bounds) - totalW);
+
+    const CGFloat heights3[3] = { 6.0, 10.0, 14.0 };
+    const CGFloat heights4[4] = { 5.0, 8.0, 11.0, 14.0 };
+
+    for (uint32_t i = 0; i < _count; ++i) {
+        CGFloat x = startX + static_cast<CGFloat>(i) * (barW + gap);
+        CGFloat h = (_count == 3u) ? heights3[i] : heights4[i];
+        NSRect r = NSMakeRect(x, 1.0, barW, h);
         NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:1.5 yRadius:1.5];
         if (i < _level) {
             [srgbColor(_accentR, _accentG, _accentB, 0.96) setFill];
@@ -782,7 +964,7 @@ uint32_t readF1HotkeyModePreference() {
 @end
 
 // ============================================================================
-// Bottom 4-Segment Cooling Mode Pill Bar
+// Bottom Segment Mode Pill View (shared by 3-seg Perf & 4-seg Cooling bars)
 // ============================================================================
 
 @interface LGFanSegmentItemView : NSView {
@@ -807,7 +989,7 @@ uint32_t readF1HotkeyModePreference() {
         _label.alignment = NSTextAlignmentCenter;
         _label.lineBreakMode = NSLineBreakByTruncatingTail;
         _label.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
-        _label.frame = NSMakeRect(2.0, 8.0, NSWidth(frameRect) - 4.0, 16.0);
+        _label.frame = NSMakeRect(3.0, 8.0, NSWidth(frameRect) - 6.0, 16.0);
         [self addSubview:_label];
     }
     return self;
@@ -946,7 +1128,7 @@ uint32_t readF1HotkeyModePreference() {
 @end
 
 // ============================================================================
-// HUD Presentation Controller
+// Dual-Dimension HUD Presentation Controller (v0.3.0)
 // ============================================================================
 
 @interface LGFanHUDController : NSObject {
@@ -963,10 +1145,11 @@ uint32_t readF1HotkeyModePreference() {
     NSTextField *_titleLabel;
     LGFanPillView *_modeBadgePill;
 
-    NSTextField *_subtitleLabel;
-    NSTextField *_telemetryLabel;
+    NSTextField *_primaryContextLabel;
+    NSTextField *_secondaryContextLabel;
 
-    NSArray<LGFanSegmentItemView *> *_segments;
+    NSArray<LGFanSegmentItemView *> *_coolSegments;
+    NSArray<LGFanSegmentItemView *> *_perfSegments;
 
     NSTimer *_dismissTimer;
     BOOL _isVisible;
@@ -1037,76 +1220,92 @@ uint32_t readF1HotkeyModePreference() {
     [_effectView addSubview:_chromeOverlay];
 
     // Left 68 x 68 circular icon badge
-    _badgeView = [[LGFanBadgeView alloc] initWithFrame:NSMakeRect(22.0, 70.0, 68.0, 68.0)];
+    _badgeView = [[LGFanBadgeView alloc] initWithFrame:NSMakeRect(22.0, 74.0, 68.0, 68.0)];
     [_effectView addSubview:_badgeView];
 
-    // Row 1: Eyebrow + 4-bar level indicator + Trigger pill
-    _eyebrowLabel = [NSTextField labelWithString:@"LG GRAM COOLING MODE"];
-    NSMutableAttributedString *eyebrowAttr = [[NSMutableAttributedString alloc]
-        initWithString:@"LG GRAM COOLING MODE"
-            attributes:@{
-                NSFontAttributeName: [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold],
-                NSForegroundColorAttributeName: srgbColor(1.0, 1.0, 1.0, 0.56),
-                NSKernAttributeName: @(1.0)
-            }];
-    _eyebrowLabel.attributedStringValue = eyebrowAttr;
-    _eyebrowLabel.frame = NSMakeRect(104.0, 132.0, 190.0, 15.0);
+    // Row 1: Eyebrow + Trigger pill + 3/4-bar level indicator
+    _eyebrowLabel = [NSTextField labelWithString:@""];
+    _eyebrowLabel.frame = NSMakeRect(104.0, 139.0, 195.0, 15.0);
     [_effectView addSubview:_eyebrowLabel];
 
     _triggerPill = [[LGFanPillView alloc] initWithFontSize:9.5 weight:NSFontWeightBold cornerRadius:6.0];
     [_effectView addSubview:_triggerPill];
 
-    _levelBars = [[LGFanLevelBarsView alloc] initWithFrame:NSMakeRect(368.0, 132.0, 22.0, 16.0)];
+    _levelBars = [[LGFanLevelBarsView alloc] initWithFrame:NSMakeRect(kHudWidth - 20.0 - 24.0, 139.0, 24.0, 16.0)];
     [_effectView addSubview:_levelBars];
 
-    // Row 2: Bold 23 pt Chinese Title + English Mode Badge Pill
+    // Row 2: Bold 22.5 pt Chinese Title + English Mode Badge Pill
     _titleLabel = [NSTextField labelWithString:@""];
-    _titleLabel.font = [NSFont systemFontOfSize:23.0 weight:NSFontWeightBold];
+    _titleLabel.font = [NSFont systemFontOfSize:22.5 weight:NSFontWeightBold];
     _titleLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.98);
-    _titleLabel.frame = NSMakeRect(104.0, 99.0, 180.0, 29.0);
+    _titleLabel.frame = NSMakeRect(104.0, 105.0, 180.0, 29.0);
     [_effectView addSubview:_titleLabel];
 
-    _modeBadgePill = [[LGFanPillView alloc] initWithFontSize:10.5 weight:NSFontWeightHeavy cornerRadius:7.0];
+    _modeBadgePill = [[LGFanPillView alloc] initWithFontSize:10.0 weight:NSFontWeightHeavy cornerRadius:7.0];
     [_effectView addSubview:_modeBadgePill];
 
-    // Row 3a: Mode subtitle
-    _subtitleLabel = [NSTextField labelWithString:@""];
-    _subtitleLabel.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
-    _subtitleLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.80);
-    _subtitleLabel.frame = NSMakeRect(104.0, 79.0, 286.0, 17.0);
-    [_effectView addSubview:_subtitleLabel];
+    // Row 3a: Primary telemetry / cross-dimension context line
+    _primaryContextLabel = [NSTextField labelWithString:@""];
+    _primaryContextLabel.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightMedium];
+    _primaryContextLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.86);
+    _primaryContextLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _primaryContextLabel.frame = NSMakeRect(104.0, 83.0, kHudWidth - 104.0 - 18.0, 17.0);
+    [_effectView addSubview:_primaryContextLabel];
 
-    // Row 3b: Monospaced-digit live telemetry
-    _telemetryLabel = [NSTextField labelWithString:@""];
-    _telemetryLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium];
-    _telemetryLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.60);
-    _telemetryLabel.frame = NSMakeRect(104.0, 62.0, 286.0, 16.0);
-    [_effectView addSubview:_telemetryLabel];
+    // Row 3b: Secondary confirmation / subtitle line
+    _secondaryContextLabel = [NSTextField labelWithString:@""];
+    _secondaryContextLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+    _secondaryContextLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.64);
+    _secondaryContextLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _secondaryContextLabel.frame = NSMakeRect(104.0, 64.0, kHudWidth - 104.0 - 18.0, 16.0);
+    [_effectView addSubview:_secondaryContextLabel];
 
-    // Bottom 4-segment mode bar: Low | Silent | Normal | High (exact hardware cycle order)
-    const uint32_t orderedModes[4] = {
-        kLGFanModeLow, kLGFanModeSilent, kLGFanModeNormal, kLGFanModeHigh
-    };
     const CGFloat barX   = 20.0;
     const CGFloat barY   = 13.0;
-    const CGFloat barH   = 32.0;
+    const CGFloat barH   = 33.0;
     const CGFloat gap    = 6.0;
     const CGFloat totalW = kHudWidth - barX * 2.0;
-    const CGFloat segW   = std::floor((totalW - gap * 3.0) / 4.0);
 
-    NSMutableArray<LGFanSegmentItemView *> *segArr = [NSMutableArray arrayWithCapacity:4];
-    for (int i = 0; i < 4; ++i) {
-        ModeVisualSpec sp = specForMode(orderedModes[i]);
-        CGFloat x = barX + static_cast<CGFloat>(i) * (segW + gap);
-        NSRect segFrame = NSMakeRect(x, barY, segW, barH);
-        LGFanSegmentItemView *seg = [[LGFanSegmentItemView alloc]
-            initWithFrame:segFrame
-                     mode:orderedModes[i]
-                    title:[NSString stringWithUTF8String:sp.segmentLabel]];
-        [_effectView addSubview:seg];
-        [segArr addObject:seg];
+    // Bottom 4-segment cooling mode bar: Low | Silent | Normal | High
+    {
+        const uint32_t orderedCool[4] = {
+            kLGFanModeLow, kLGFanModeSilent, kLGFanModeNormal, kLGFanModeHigh
+        };
+        const CGFloat segW = std::floor((totalW - gap * 3.0) / 4.0);
+        NSMutableArray<LGFanSegmentItemView *> *arr = [NSMutableArray arrayWithCapacity:4];
+        for (int i = 0; i < 4; ++i) {
+            ModeVisualSpec sp = specForCoolingMode(orderedCool[i]);
+            CGFloat x = barX + static_cast<CGFloat>(i) * (segW + gap);
+            LGFanSegmentItemView *seg = [[LGFanSegmentItemView alloc]
+                initWithFrame:NSMakeRect(x, barY, segW, barH)
+                         mode:orderedCool[i]
+                        title:[NSString stringWithUTF8String:sp.segmentLabel]];
+            [_effectView addSubview:seg];
+            [arr addObject:seg];
+        }
+        _coolSegments = [arr copy];
     }
-    _segments = [segArr copy];
+
+    // Bottom 3-segment performance mode bar: Eco | Balanced | Performance
+    {
+        const uint32_t orderedPerf[3] = {
+            kLGFanPerfEco, kLGFanPerfBalanced, kLGFanPerfPerformance
+        };
+        const CGFloat segW = std::floor((totalW - gap * 2.0) / 3.0);
+        NSMutableArray<LGFanSegmentItemView *> *arr = [NSMutableArray arrayWithCapacity:3];
+        for (int i = 0; i < 3; ++i) {
+            ModeVisualSpec sp = specForPerfMode(orderedPerf[i], kLGFanModeLow);
+            CGFloat x = barX + static_cast<CGFloat>(i) * (segW + gap);
+            LGFanSegmentItemView *seg = [[LGFanSegmentItemView alloc]
+                initWithFrame:NSMakeRect(x, barY, segW, barH)
+                         mode:orderedPerf[i]
+                        title:[NSString stringWithUTF8String:sp.segmentLabel]];
+            seg.hidden = YES;
+            [_effectView addSubview:seg];
+            [arr addObject:seg];
+        }
+        _perfSegments = [arr copy];
+    }
 }
 
 - (NSScreen *)targetScreenForCursor {
@@ -1145,8 +1344,43 @@ uint32_t readF1HotkeyModePreference() {
     [_panel setFrameOrigin:NSMakePoint(x, y)];
 }
 
-- (NSString *)formatTelemetryString:(const LGGramFanAsyncEvent &)event {
-    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:3];
+- (void)setEyebrowText:(NSString *)text accentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b {
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc]
+        initWithString:text
+            attributes:@{
+                NSFontAttributeName: [NSFont systemFontOfSize:10.0 weight:NSFontWeightSemibold],
+                NSForegroundColorAttributeName: srgbColor(0.60 + 0.40 * r, 0.60 + 0.40 * g, 0.60 + 0.40 * b, 0.78),
+                NSKernAttributeName: @(0.8)
+            }];
+    _eyebrowLabel.attributedStringValue = attr;
+}
+
+- (NSString *)formatPerfPrimaryTelemetry:(const LGGramFanAsyncEvent &)event {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
+    NSString *coolZh = [NSString stringWithUTF8String:lgFanModeShortZh(event.coolingMode)];
+    NSString *coolEn = [NSString stringWithUTF8String:lgFanModeShortEn(event.coolingMode)];
+    [parts addObject:[NSString stringWithFormat:@"冷却: %@ (%@)", coolZh, coolEn]];
+    if (event.pl1Watts > 0u) {
+        [parts addObject:[NSString stringWithFormat:@"PL1 %uW", event.pl1Watts]];
+    }
+    if (event.cpuPkgTempC >= 0) {
+        [parts addObject:[NSString stringWithFormat:@"CPU %d°C", static_cast<int>(event.cpuPkgTempC)]];
+    }
+    if (event.ecTmp1C >= 0) {
+        [parts addObject:[NSString stringWithFormat:@"机身 %d°C", static_cast<int>(event.ecTmp1C)]];
+    }
+    return [parts componentsJoinedByString:@" · "];
+}
+
+- (NSString *)formatCoolingPrimaryTelemetry:(const LGGramFanAsyncEvent &)event {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
+    const uint32_t perf = lgFanIsValidPerfMode(event.perfMode) ? event.perfMode : kLGFanPerfBalanced;
+    NSString *perfZh = [NSString stringWithUTF8String:lgFanPerfModeShortZh(perf)];
+    if (event.pl1Watts > 0u) {
+        [parts addObject:[NSString stringWithFormat:@"性能: %@(%uW)", perfZh, event.pl1Watts]];
+    } else {
+        [parts addObject:[NSString stringWithFormat:@"性能: %@", perfZh]];
+    }
     const std::string fanSeg = lgFanFormatHudFanSegment(event.fanRpm);
     [parts addObject:[NSString stringWithUTF8String:fanSeg.c_str()]];
     if (event.cpuPkgTempC >= 0) {
@@ -1159,29 +1393,39 @@ uint32_t readF1HotkeyModePreference() {
 }
 
 - (void)applyVisualsForEvent:(const LGGramFanAsyncEvent &)event {
-    ModeVisualSpec spec = specForMode(event.mode);
+    const BOOL isPerfHud = (event.changeKind == kLGFanChangePerformance);
+    const uint32_t validPerf = lgFanIsValidPerfMode(event.perfMode) ? event.perfMode : kLGFanPerfBalanced;
+    const uint32_t validCool = lgFanIsValidMode(event.coolingMode) ? event.coolingMode : kLGFanModeLow;
+
+    ModeVisualSpec spec = isPerfHud
+        ? specForPerfMode(validPerf, validCool)
+        : specForCoolingMode(validCool);
 
     [_chromeOverlay setAccentR:spec.r g:spec.g b:spec.b];
+    // Rotor spin always reflects active coolingMode speed
     [_badgeView applyAccentR:spec.r g:spec.g b:spec.b spinDegrees:spec.spinDegrees];
-    [_levelBars setLevel:spec.barLevel r:spec.r g:spec.g b:spec.b];
+    [_levelBars setLevel:spec.barLevel count:spec.barCount r:spec.r g:spec.g b:spec.b];
 
-    // Trigger pill positioned neatly to the left of the 4-bar level indicator
+    // Row 1: Eyebrow + Trigger pill + Level bars
+    [self setEyebrowText:(isPerfHud ? @"性能模式 · PERFORMANCE" : @"冷却模式 · COOLING")
+                 accentR:spec.r g:spec.g b:spec.b];
+
     NSString *triggerTag = [NSString stringWithUTF8String:lgFanTriggerHudTag(event.triggerSource)];
     CGFloat triggerW = [_triggerPill updateText:triggerTag
-                                      textColor:srgbColor(1.0, 1.0, 1.0, 0.84)
+                                      textColor:srgbColor(1.0, 1.0, 1.0, 0.86)
                                       fillColor:srgbColor(1.0, 1.0, 1.0, 0.10)
                                     borderColor:srgbColor(1.0, 1.0, 1.0, 0.18)
                                      horizontal:7.0
                                          height:17.0];
-    CGFloat barsX = kHudWidth - 20.0 - 22.0;
-    _levelBars.frame = NSMakeRect(barsX, 132.0, 22.0, 16.0);
-    _triggerPill.frame = NSMakeRect(barsX - 8.0 - triggerW, 131.0, triggerW, 17.0);
+    CGFloat barsX = kHudWidth - 20.0 - 24.0;
+    _levelBars.frame = NSMakeRect(barsX, 139.0, 24.0, 16.0);
+    _triggerPill.frame = NSMakeRect(barsX - 8.0 - triggerW, 138.0, triggerW, 17.0);
 
-    // Primary Chinese title + English mode badge pill immediately to the right
+    // Row 2: Title + English Mode Badge Pill
     _titleLabel.stringValue = [NSString stringWithUTF8String:spec.titleZh];
     [_titleLabel sizeToFit];
     NSRect titleFrame = _titleLabel.frame;
-    titleFrame.origin = NSMakePoint(104.0, 99.0);
+    titleFrame.origin = NSMakePoint(104.0, 105.0);
     _titleLabel.frame = titleFrame;
 
     NSString *badgeText = [NSString stringWithUTF8String:spec.badgeEn];
@@ -1195,14 +1439,39 @@ uint32_t readF1HotkeyModePreference() {
     CGFloat badgeY = NSMinY(titleFrame) + std::floor((NSHeight(titleFrame) - 20.0) * 0.5) - 1.0;
     _modeBadgePill.frame = NSMakeRect(badgeX, badgeY, badgeW, 20.0);
 
-    // Subtitle + live telemetry
-    _subtitleLabel.stringValue = [NSString stringWithUTF8String:spec.subtitleZh];
-    _telemetryLabel.stringValue = [self formatTelemetryString:event];
+    // Row 3a & 3b: Cross-dimension telemetry + binding confirmation
+    if (isPerfHud) {
+        _primaryContextLabel.stringValue = [self formatPerfPrimaryTelemetry:event];
+        NSString *subZh = [NSString stringWithUTF8String:spec.subtitleZh];
+        if (event.pl2Watts > 0u) {
+            _secondaryContextLabel.stringValue = [NSString stringWithFormat:@"%@ · PL2 %uW",
+                                                  subZh, event.pl2Watts];
+        } else {
+            _secondaryContextLabel.stringValue = subZh;
+        }
+        _secondaryContextLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.64);
+    } else {
+        _primaryContextLabel.stringValue = [self formatCoolingPrimaryTelemetry:event];
+        NSString *perfZh = [NSString stringWithUTF8String:lgFanPerfModeShortZh(validPerf)];
+        _secondaryContextLabel.stringValue = [NSString stringWithFormat:@"已为「%@」记住此冷却档", perfZh];
+        _secondaryContextLabel.textColor = srgbColor(0.55 + 0.45 * spec.r,
+                                                     0.55 + 0.45 * spec.g,
+                                                     0.55 + 0.45 * spec.b,
+                                                     0.86);
+    }
 
-    // Bottom 4-segment mode indicator
-    for (LGFanSegmentItemView *seg in _segments) {
-        BOOL active = (seg.modeValue == spec.mode);
-        [seg setActive:active accentR:spec.r g:spec.g b:spec.b];
+    // Bottom segment bar (3 segments for Performance, 4 segments for Cooling)
+    for (LGFanSegmentItemView *seg in _perfSegments) {
+        seg.hidden = !isPerfHud;
+        if (isPerfHud) {
+            [seg setActive:(seg.modeValue == validPerf) accentR:spec.r g:spec.g b:spec.b];
+        }
+    }
+    for (LGFanSegmentItemView *seg in _coolSegments) {
+        seg.hidden = isPerfHud;
+        if (!isPerfHud) {
+            [seg setActive:(seg.modeValue == validCool) accentR:spec.r g:spec.g b:spec.b];
+        }
     }
 }
 
@@ -1221,7 +1490,6 @@ uint32_t readF1HotkeyModePreference() {
         _panel.alphaValue = 0.0;
         [_panel orderFrontRegardless];
 
-        // Subtle 0.96 -> 1.00 center-anchored scale spring (zero anchorPoint interference)
         CALayer *cardLayer = _cardContainer.layer;
         if (cardLayer) {
             [cardLayer removeAnimationForKey:@"lgFanHudScaleIn"];
@@ -1251,7 +1519,6 @@ uint32_t readF1HotkeyModePreference() {
         _isVisible = YES;
         _isFadingOut = NO;
     } else if (_isFadingOut) {
-        // Rapid press while fading out: smoothly bring back to full opacity with zero flicker
         _isFadingOut = NO;
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
             ctx.duration = 0.10;
@@ -1259,11 +1526,9 @@ uint32_t readF1HotkeyModePreference() {
             self->_panel.animator.alphaValue = 1.0;
         } completionHandler:nil];
     } else {
-        // Already visible: update instantaneously, zero flicker
         _panel.alphaValue = 1.0;
     }
 
-    // One-shot dismiss timer (destroyed when hidden -> 0 idle wakeups/s)
     _dismissTimer = [NSTimer scheduledTimerWithTimeInterval:_displayDuration
                                                      target:self
                                                    selector:@selector(onDismissTimerFired:)
@@ -1319,31 +1584,43 @@ uint32_t readF1HotkeyModePreference() {
     LGFanCarbonF1HotKey *_f1HotKey;
     dispatch_source_t _sigIntSource;
     dispatch_source_t _sigTermSource;
+    uint64_t _lastFnF1DispatchNs;
 
     BOOL _previewMode;
-    uint32_t _previewModeVal;
+    uint32_t _previewChangeKind;
+    uint32_t _previewCoolMode;
+    uint32_t _previewPerfMode;
     uint32_t _previewTrigger;
     NSTimeInterval _duration;
 }
 - (instancetype)initPreview:(BOOL)isPreview
-                       mode:(uint32_t)mode
+                 changeKind:(uint32_t)changeKind
+                   coolMode:(uint32_t)coolMode
+                   perfMode:(uint32_t)perfMode
                     trigger:(uint32_t)trigger
                    duration:(NSTimeInterval)duration;
 - (void)reevaluateF1HotkeyForReason:(const char *)reason;
+- (void)syncPersistedCoolingMapToDriver:(const char *)reason;
+- (void)dispatchFnF1WithForceCooling:(BOOL)forceCooling;
 @end
 
 @implementation LGFanHudAppDelegate
 
 - (instancetype)initPreview:(BOOL)isPreview
-                       mode:(uint32_t)mode
+                 changeKind:(uint32_t)changeKind
+                   coolMode:(uint32_t)coolMode
+                   perfMode:(uint32_t)perfMode
                     trigger:(uint32_t)trigger
                    duration:(NSTimeInterval)duration {
     self = [super init];
     if (self) {
         _previewMode = isPreview;
-        _previewModeVal = mode;
+        _previewChangeKind = changeKind;
+        _previewCoolMode = coolMode;
+        _previewPerfMode = perfMode;
         _previewTrigger = trigger;
         _duration = duration;
+        _lastFnF1DispatchNs = 0;
     }
     return self;
 }
@@ -1379,6 +1656,52 @@ uint32_t readF1HotkeyModePreference() {
 
     _sigIntSource = makeSigSource(SIGINT);
     _sigTermSource = makeSigSource(SIGTERM);
+}
+
+- (void)dispatchFnF1WithForceCooling:(BOOL)forceCooling {
+    if (!_driverBridge || !_driverBridge->isConnected()) {
+        return;
+    }
+
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (_lastFnF1DispatchNs != 0 && (nowNs - _lastFnF1DispatchNs) < kFnF1DebounceNs) {
+        return;
+    }
+    _lastFnF1DispatchNs = nowNs;
+
+    // Zero-TCC modifier state check (Option/Shift/Control -> cycle cooling, bare -> cycle perf)
+    CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    const bool requestCooling = forceCooling || lgFanModifiersRequestCooling(static_cast<uint64_t>(flags));
+    if (requestCooling) {
+        _driverBridge->cycleCoolingMode(true, kLGFanTriggerHotkeyModFnF1, nullptr);
+    } else {
+        _driverBridge->cyclePerfMode(true, kLGFanTriggerHotkeyFnF1, nullptr);
+    }
+}
+
+- (void)syncPersistedCoolingMapToDriver:(const char *)reason {
+    if (!_driverBridge || !_driverBridge->isConnected()) {
+        return;
+    }
+    CFStringRef domain = CFStringCreateWithCString(
+        kCFAllocatorDefault, kLGFanHudPrefsDomain, kCFStringEncodingUTF8);
+    if (domain) {
+        CFPreferencesAppSynchronize(domain);
+        CFRelease(domain);
+    }
+
+    for (uint32_t perfIdx = 0; perfIdx < kLGFanPerfCount; ++perfIdx) {
+        uint32_t coolMode = kLGFanModeLow;
+        if (readPersistedCoolingPref(perfIdx, coolMode)) {
+            if (_driverBridge->setPerfCoolingMap(perfIdx, coolMode, true, false)) {
+                std::fprintf(stderr, "[lgfan-hud] Synced cooling map (%s): %s -> %s\n",
+                             reason ? reason : "prefs",
+                             lgFanPerfModeKey(perfIdx),
+                             lgFanModeKey(coolMode));
+            }
+        }
+    }
+    std::fflush(stderr);
 }
 
 - (void)reevaluateF1HotkeyForReason:(const char *)reason {
@@ -1423,7 +1746,9 @@ uint32_t readF1HotkeyModePreference() {
     _hudController = [[LGFanHUDController alloc] initWithDuration:_duration exitOnDismiss:_previewMode];
 
     if (_previewMode) {
-        LGGramFanAsyncEvent ev = lgFanSampleEventForMode(_previewModeVal, _previewTrigger);
+        LGGramFanAsyncEvent ev = (_previewChangeKind == kLGFanChangePerformance)
+            ? lgFanSampleEventForPerf(_previewPerfMode, _previewTrigger)
+            : lgFanSampleEventForCooling(_previewCoolMode, _previewPerfMode, _previewTrigger);
         [_hudController showWithEvent:ev];
         return;
     }
@@ -1449,19 +1774,15 @@ uint32_t readF1HotkeyModePreference() {
                name:NSWorkspaceDidWakeNotification
              object:nil];
 
-    // 2) Zero-TCC Carbon global F1 hotkey handler (debounced 250 ms)
+    // 2) Zero-TCC Carbon global F1 fallback handler
     __weak typeof(self) weakSelf = self;
-    _f1HotKey = new LGFanCarbonF1HotKey([weakSelf]() {
+    _f1HotKey = new LGFanCarbonF1HotKey([weakSelf](bool forceCooling) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf->_driverBridge) {
-            return;
+        if (strongSelf) {
+            [strongSelf dispatchFnF1WithForceCooling:forceCooling];
         }
-        // Trigger kLGFanCmdCycleMode with notifyHud=1 & trigger=kLGFanTriggerHotkeyFnF1;
-        // kernel updates EC and pushes the async notification back to show the HUD with Fn+F1 tag.
-        strongSelf->_driverBridge->cycleMode(true, kLGFanTriggerHotkeyFnF1, nullptr);
     });
 
-    // Evaluate F1 preference immediately at launch (handles `on` even before driver attaches)
     [self reevaluateF1HotkeyForReason:"startup"];
 
     // 3) Start strictly event-driven IOKit driver bridge
@@ -1470,7 +1791,21 @@ uint32_t readF1HotkeyModePreference() {
             LGGramFanAsyncEvent copyEv = ev;
             dispatch_async(dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
-                if (strongSelf && strongSelf->_hudController) {
+                if (!strongSelf) {
+                    return;
+                }
+                // Raw Fn+F1 from kernel: classify modifiers via zero-TCC CGEventSourceFlagsState
+                if (copyEv.changeKind == kLGFanChangeRawFnF1) {
+                    [strongSelf dispatchFnF1WithForceCooling:NO];
+                    return;
+                }
+                // Persist per-performance cooling binding on any cooling mode change
+                if (copyEv.changeKind == kLGFanChangeCooling &&
+                    lgFanIsValidPerfMode(copyEv.perfMode) &&
+                    lgFanIsValidMode(copyEv.coolingMode)) {
+                    writePersistedCoolingPref(copyEv.perfMode, copyEv.coolingMode);
+                }
+                if (strongSelf->_hudController) {
                     [strongSelf->_hudController showWithEvent:copyEv];
                 }
             });
@@ -1481,6 +1816,7 @@ uint32_t readF1HotkeyModePreference() {
                 return;
             }
             if (connected) {
+                [strongSelf syncPersistedCoolingMapToDriver:"driver-connect"];
                 [strongSelf reevaluateF1HotkeyForReason:"driver-connect"];
             } else if (strongSelf->_f1HotKey) {
                 strongSelf->_f1HotKey->setRegistered(false, "driver-disconnect");
@@ -1492,6 +1828,7 @@ uint32_t readF1HotkeyModePreference() {
 - (void)onReloadPrefsNotification:(NSNotification *)notification {
     (void)notification;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self syncPersistedCoolingMapToDriver:"reloadprefs"];
         [self reevaluateF1HotkeyForReason:"reloadprefs"];
     });
 }
@@ -1538,16 +1875,49 @@ static int32_t parseDictInt(NSDictionary *dict, const char *keyStr, int32_t fall
 
 - (void)onDistributedOsdNotification:(NSNotification *)notification {
     NSDictionary *info = notification.userInfo;
-    uint32_t mode = kLGFanModeLow;
 
+    uint32_t changeKind = kLGFanChangeCooling;
+    if (info) {
+        id kindVal = info[[NSString stringWithUTF8String:kLGFanOsdKeyChangeKind]];
+        if ([kindVal isKindOfClass:[NSNumber class]]) {
+            uint32_t k = [static_cast<NSNumber *>(kindVal) unsignedIntValue];
+            changeKind = (k == kLGFanChangePerformance) ? kLGFanChangePerformance : kLGFanChangeCooling;
+        } else if ([kindVal isKindOfClass:[NSString class]]) {
+            std::string ks = lgFanLowerAscii([static_cast<NSString *>(kindVal) UTF8String]);
+            if (ks == "perf" || ks == "performance" || ks == "1") {
+                changeKind = kLGFanChangePerformance;
+            }
+        }
+    }
+
+    uint32_t perfMode = kLGFanPerfBalanced;
+    if (info) {
+        id perfVal = info[[NSString stringWithUTF8String:kLGFanOsdKeyPerfMode]];
+        if ([perfVal isKindOfClass:[NSNumber class]]) {
+            uint32_t p = [static_cast<NSNumber *>(perfVal) unsignedIntValue];
+            if (lgFanIsValidPerfMode(p)) {
+                perfMode = p;
+            }
+        } else if ([perfVal isKindOfClass:[NSString class]]) {
+            uint32_t parsed = kLGFanPerfBalanced;
+            if (lgFanParsePerfMode([static_cast<NSString *>(perfVal) UTF8String], parsed)) {
+                perfMode = parsed;
+            }
+        }
+    }
+
+    uint32_t coolMode = lgGramDefaultCoolingForPerf(perfMode);
     if (info) {
         id modeVal = info[[NSString stringWithUTF8String:kLGFanOsdKeyMode]];
         if ([modeVal isKindOfClass:[NSNumber class]]) {
-            mode = [static_cast<NSNumber *>(modeVal) unsignedIntValue];
+            uint32_t m = [static_cast<NSNumber *>(modeVal) unsignedIntValue];
+            if (lgFanIsValidMode(m)) {
+                coolMode = m;
+            }
         } else if ([modeVal isKindOfClass:[NSString class]]) {
             uint32_t parsed = kLGFanModeLow;
             if (lgFanParseMode([static_cast<NSString *>(modeVal) UTF8String], parsed)) {
-                mode = parsed;
+                coolMode = parsed;
             }
         }
     }
@@ -1565,7 +1935,21 @@ static int32_t parseDictInt(NSDictionary *dict, const char *keyStr, int32_t fall
         }
     }
 
-    LGGramFanAsyncEvent ev = lgFanSampleEventForMode(mode, trigger);
+    LGGramFanAsyncEvent ev = (changeKind == kLGFanChangePerformance)
+        ? lgFanSampleEventForPerf(perfMode, trigger)
+        : lgFanSampleEventForCooling(coolMode, perfMode, trigger);
+    ev.coolingMode = coolMode;
+    ev.perfMode    = perfMode;
+    ev.changeKind  = changeKind;
+
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyPl1Watts]]) {
+        int32_t v = parseDictInt(info, kLGFanOsdKeyPl1Watts, 0);
+        ev.pl1Watts = (v >= 0) ? static_cast<uint32_t>(v) : 0u;
+    }
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyPl2Watts]]) {
+        int32_t v = parseDictInt(info, kLGFanOsdKeyPl2Watts, 0);
+        ev.pl2Watts = (v >= 0) ? static_cast<uint32_t>(v) : 0u;
+    }
     if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyRpm]]) {
         int32_t rpmVal = parseDictInt(info, kLGFanOsdKeyRpm, 0);
         ev.fanRpm = (rpmVal >= 0) ? static_cast<uint32_t>(rpmVal) : 0u;
@@ -1592,24 +1976,28 @@ static int32_t parseDictInt(NSDictionary *dict, const char *keyStr, int32_t fall
 
 static void printHudHelp() {
     std::printf(
-        "lgfan-hud v%s — LG gram Style 16 原生桌面冷却模式 OSD 守护进程\n"
+        "lgfan-hud v%s — LG gram Style 16 原生双维度 (性能 + 冷却) OSD 守护进程\n"
         "\n"
         "用法 (Usage):\n"
-        "  lgfan-hud                                      作为常驻后台守护进程启动 (0%% 空闲 CPU)\n"
-        "  lgfan-hud --preview [low|silent|normal|high]   立即弹出预览 2.4 秒后自动退出\n"
-        "  lgfan-hud --preview <mode> --trigger <src>     指定预览触发来源 (fn_f1|fn_q|cli|auto)\n"
-        "  lgfan-hud --preview <mode> --duration <sec>    自定义显示时长 (默认 2.4 秒)\n"
-        "  lgfan-hud --help | -h                          显示此帮助信息\n"
-        "  lgfan-hud --version | -V                       显示版本号\n",
+        "  lgfan-hud                                            作为常驻后台守护进程启动 (0%% 空闲 CPU)\n"
+        "  lgfan-hud --preview [cool] [low|silent|normal|high]  预览冷却模式 OSD 弹窗 (默认 2.4 秒)\n"
+        "  lgfan-hud --preview perf [eco|balanced|performance]  预览性能模式 OSD 弹窗 (默认 2.4 秒)\n"
+        "  lgfan-hud --preview ... --trigger <src>              指定预览触发来源 (fn_f1|fn_f9|mod_fn_f1|cli|auto)\n"
+        "  lgfan-hud --preview ... --duration <sec>             自定义显示时长 (0.2..30.0 秒)\n"
+        "  lgfan-hud --help | -h                                显示此帮助信息\n"
+        "  lgfan-hud --version | -V                             显示版本号\n",
         LGGRAM_FAN_VERSION_STR);
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL previewMode = NO;
-        uint32_t previewModeVal = kLGFanModeLow;
-        uint32_t previewTrigger = kLGFanTriggerHotkeyFnF1;
-        NSTimeInterval duration = kHudDefaultDuration;
+        uint32_t previewChangeKind = kLGFanChangeCooling;
+        uint32_t previewCoolMode   = kLGFanModeLow;
+        uint32_t previewPerfMode   = kLGFanPerfBalanced;
+        uint32_t previewTrigger    = kLGFanTriggerHotkeyFnF9;
+        bool hasExplicitTrigger    = false;
+        NSTimeInterval duration    = kHudDefaultDuration;
 
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
@@ -1625,21 +2013,62 @@ int main(int argc, char **argv) {
             if (arg == "--preview") {
                 previewMode = YES;
                 if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '-') {
-                    if (!lgFanParseMode(argv[i + 1], previewModeVal)) {
+                    std::string tok = lgFanLowerAscii(argv[i + 1]);
+                    if (tok == "perf" || tok == "performance") {
+                        previewChangeKind = kLGFanChangePerformance;
+                        if (!hasExplicitTrigger) {
+                            previewTrigger = kLGFanTriggerHotkeyFnF1;
+                        }
+                        ++i;
+                        if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '-') {
+                            if (!lgFanParsePerfMode(argv[i + 1], previewPerfMode)) {
+                                std::fprintf(stderr, "无效性能预览模式 (Invalid perf preview mode): %s\n", argv[i + 1]);
+                                return 2;
+                            }
+                            previewCoolMode = lgGramDefaultCoolingForPerf(previewPerfMode);
+                            ++i;
+                        }
+                    } else if (tok == "cool" || tok == "cooling") {
+                        previewChangeKind = kLGFanChangeCooling;
+                        if (!hasExplicitTrigger) {
+                            previewTrigger = kLGFanTriggerHotkeyFnF9;
+                        }
+                        ++i;
+                        if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '-') {
+                            if (!lgFanParseMode(argv[i + 1], previewCoolMode)) {
+                                std::fprintf(stderr, "无效冷却预览模式 (Invalid cool preview mode): %s\n", argv[i + 1]);
+                                return 2;
+                            }
+                            ++i;
+                        }
+                    } else if (lgFanParseMode(argv[i + 1], previewCoolMode)) {
+                        previewChangeKind = kLGFanChangeCooling;
+                        if (!hasExplicitTrigger) {
+                            previewTrigger = kLGFanTriggerHotkeyFnF9;
+                        }
+                        ++i;
+                    } else if (lgFanParsePerfMode(argv[i + 1], previewPerfMode)) {
+                        previewChangeKind = kLGFanChangePerformance;
+                        previewCoolMode = lgGramDefaultCoolingForPerf(previewPerfMode);
+                        if (!hasExplicitTrigger) {
+                            previewTrigger = kLGFanTriggerHotkeyFnF1;
+                        }
+                        ++i;
+                    } else {
                         std::fprintf(stderr, "无效预览模式 (Invalid preview mode): %s\n", argv[i + 1]);
                         return 2;
                     }
-                    ++i;
                 }
             } else if (arg == "--trigger") {
                 if (i + 1 >= argc) {
-                    std::fprintf(stderr, "--trigger 需要参数 (fn_f1|fn_q|cli|auto)\n");
+                    std::fprintf(stderr, "--trigger 需要参数 (fn_f1|fn_f9|mod_fn_f1|cli|auto)\n");
                     return 2;
                 }
                 if (!lgFanParseTrigger(argv[++i], previewTrigger)) {
                     std::fprintf(stderr, "无效触发源 (Invalid trigger): %s\n", argv[i]);
                     return 2;
                 }
+                hasExplicitTrigger = true;
             } else if (arg == "--duration") {
                 if (i + 1 >= argc) {
                     std::fprintf(stderr, "--duration 需要秒数参数\n");
@@ -1663,7 +2092,9 @@ int main(int argc, char **argv) {
 
         LGFanHudAppDelegate *delegate = [[LGFanHudAppDelegate alloc]
             initPreview:previewMode
-                   mode:previewModeVal
+             changeKind:previewChangeKind
+               coolMode:previewCoolMode
+               perfMode:previewPerfMode
                 trigger:previewTrigger
                duration:duration];
         [app setDelegate:delegate];

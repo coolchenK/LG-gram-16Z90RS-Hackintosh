@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// test_lggramfan.cpp — Host ASan/UBSan unit tests for LGGramFan.kext pure logic.
+// test_lggramfan.cpp — Host ASan/UBSan unit tests for LGGramFan.kext v0.3.0 pure logic.
 
 #include <atomic>
 #include <cassert>
@@ -49,22 +49,29 @@ static int gTestsPassed = 0;
     } while (0)
 
 static int testSharedLayoutAndModes() {
-    static_assert(sizeof(LGGramFanStatus) == 64, "LGGramFanStatus must be 64 bytes");
-    static_assert(sizeof(LGGramFanDiag) == 64, "LGGramFanDiag must be 64 bytes");
-    CHECK(sizeof(LGGramFanStatus) == 64);
-    CHECK(sizeof(LGGramFanDiag) == 64);
-    CHECK(LGGRAM_FAN_API_VERSION == 2u);
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.2.0") == 0);
-    CHECK(kLGFanCmdCount == 8u);
+    static_assert(sizeof(LGGramFanStatus) == 80, "LGGramFanStatus must be 80 bytes");
+    static_assert(sizeof(LGGramFanDiag) == 96, "LGGramFanDiag must be 96 bytes");
+    CHECK(sizeof(LGGramFanStatus) == 80);
+    CHECK(sizeof(LGGramFanDiag) == 96);
+    CHECK(LGGRAM_FAN_API_VERSION == 3u);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.0") == 0);
+    CHECK(kLGFanCmdCount == 11u);
+    CHECK(kLGFanPerfCount == 3u);
     CHECK(kLGFanRpmSourceCount == 7u);
 
-    // Cycle order: Low(3) -> Silent(1) -> Normal(0) -> High(2) -> Low(3)
+    // Cooling cycle order: Low(3) -> Silent(1) -> Normal(0) -> High(2) -> Low(3)
     CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeSilent);
     CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeNormal);
     CHECK(lgGramFanNextMode(kLGFanModeNormal) == kLGFanModeHigh);
     CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeLow);
     CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeLow);
     CHECK(lgGramFanNextMode(42u) == kLGFanModeLow);
+
+    // Performance cycle order: Eco(0) -> Balanced(1) -> Performance(2) -> Eco(0)
+    CHECK(lgGramPerfNextMode(kLGFanPerfEco) == kLGFanPerfBalanced);
+    CHECK(lgGramPerfNextMode(kLGFanPerfBalanced) == kLGFanPerfPerformance);
+    CHECK(lgGramPerfNextMode(kLGFanPerfPerformance) == kLGFanPerfEco);
+    CHECK(lgGramPerfNextMode(kLGFanPerfUnknown) == kLGFanPerfBalanced);
 
     // Mode validation
     CHECK(lgGramFanIsValidMode(kLGFanModeNormal));
@@ -73,6 +80,21 @@ static int testSharedLayoutAndModes() {
     CHECK(lgGramFanIsValidMode(kLGFanModeLow));
     CHECK(!lgGramFanIsValidMode(4u));
     CHECK(!lgGramFanIsValidMode(kLGFanModeUnknown));
+
+    CHECK(lgGramFanIsValidPerfMode(kLGFanPerfEco));
+    CHECK(lgGramFanIsValidPerfMode(kLGFanPerfBalanced));
+    CHECK(lgGramFanIsValidPerfMode(kLGFanPerfPerformance));
+    CHECK(!lgGramFanIsValidPerfMode(kLGFanPerfCount));
+    CHECK(!lgGramFanIsValidPerfMode(kLGFanPerfUnknown));
+
+    // Hotkey trigger classification
+    CHECK(lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyFnF1));
+    CHECK(lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyFnF9));
+    CHECK(lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyModFnF1));
+    CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerBoot));
+    CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerWake));
+    CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerCli));
+    CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerOther));
 
     // _FSL levels (SSDT-5 primary non-hysteresis values)
     CHECK(lgGramFanModeToFslLevel(kLGFanModeLow) == 10u);
@@ -94,7 +116,6 @@ static int testSharedLayoutAndModes() {
     CHECK(lgGramFanDfanToMode(0x11u, true) == kLGFanModeSilent);
     CHECK(lgGramFanDfanToMode(0x00u, false) == kLGFanModeNormal);
     CHECK(lgGramFanDfanToMode(0x22u, true) == kLGFanModeHigh);
-    // Asymmetric AC/DC nibbles
     CHECK(lgGramFanDfanToMode(0x23u, true) == kLGFanModeHigh);
     CHECK(lgGramFanDfanToMode(0x23u, false) == kLGFanModeLow);
     CHECK(lgGramFanDfanToMode(0x10u, true) == kLGFanModeSilent);
@@ -105,7 +126,6 @@ static int testSharedLayoutAndModes() {
 }
 
 static int testVirtualSmcKeySorting() {
-    // Unsorted registration order matching LGGramFan::vsmcNotificationHandler
     MockVsmcKeyValue kvs[8];
     const uint32_t unsortedKeys[8] = {
         makeSmcKey('F', 'N', 'u', 'm'),
@@ -126,14 +146,14 @@ static int testVirtualSmcKeySorting() {
     lgGramFanInsertionSort(kvs, 8, sizeof(MockVsmcKeyValue), MockVsmcKeyValue::compare);
 
     const uint32_t expected[8] = {
-        makeSmcKey('F', '0', 'A', 'c'), // 0x46304163
-        makeSmcKey('F', '0', 'I', 'D'), // 0x46304944
-        makeSmcKey('F', '0', 'M', 'd'), // 0x46304D64
-        makeSmcKey('F', '0', 'M', 'n'), // 0x46304D6E
-        makeSmcKey('F', '0', 'M', 'x'), // 0x46304D78
-        makeSmcKey('F', '0', 'T', 'g'), // 0x46305467
-        makeSmcKey('F', 'N', 'u', 'm'), // 0x464E756D
-        makeSmcKey('F', 'S', '!', ' '), // 0x46532120
+        makeSmcKey('F', '0', 'A', 'c'),
+        makeSmcKey('F', '0', 'I', 'D'),
+        makeSmcKey('F', '0', 'M', 'd'),
+        makeSmcKey('F', '0', 'M', 'n'),
+        makeSmcKey('F', '0', 'M', 'x'),
+        makeSmcKey('F', '0', 'T', 'g'),
+        makeSmcKey('F', 'N', 'u', 'm'),
+        makeSmcKey('F', 'S', '!', ' '),
     };
 
     for (size_t i = 0; i < 8; ++i) {
@@ -143,13 +163,11 @@ static int testVirtualSmcKeySorting() {
         }
     }
 
-    // Verify associated atomic value pointer traveled intact with its key
-    CHECK(kvs[0].value.load() == reinterpret_cast<void *>(0x1010u)); // F0Ac was index 1
-    CHECK(kvs[1].value.load() == reinterpret_cast<void *>(0x1070u)); // F0ID was index 7
-    CHECK(kvs[6].value.load() == reinterpret_cast<void *>(0x1000u)); // FNum was index 0
-    CHECK(kvs[7].value.load() == reinterpret_cast<void *>(0x1060u)); // FS!  was index 6
+    CHECK(kvs[0].value.load() == reinterpret_cast<void *>(0x1010u));
+    CHECK(kvs[1].value.load() == reinterpret_cast<void *>(0x1070u));
+    CHECK(kvs[6].value.load() == reinterpret_cast<void *>(0x1000u));
+    CHECK(kvs[7].value.load() == reinterpret_cast<void *>(0x1060u));
 
-    // Edge cases: 0 and 1 element + large (>64B) element fallback path
     lgGramFanInsertionSort(kvs, 0, sizeof(MockVsmcKeyValue), MockVsmcKeyValue::compare);
     lgGramFanInsertionSort(kvs, 1, sizeof(MockVsmcKeyValue), MockVsmcKeyValue::compare);
 
@@ -180,10 +198,10 @@ static int testF0idLayout() {
     const FanTypeDescStruct fds = lgGramFanMakeFds();
     const uint8_t *raw = reinterpret_cast<const uint8_t *>(&fds);
 
-    CHECK(raw[0] == 0u);  // type = 0
-    CHECK(raw[1] == 1u);  // zone = 1
-    CHECK(raw[2] == 12u); // location = 12
-    CHECK(raw[3] == 0u);  // rsvd = 0
+    CHECK(raw[0] == 0u);
+    CHECK(raw[1] == 1u);
+    CHECK(raw[2] == 12u);
+    CHECK(raw[3] == 0u);
 
     const uint8_t expectedDesc[12] = {'M','a','i','n',' ','F','a','n',0,0,0,0};
     CHECK(std::memcmp(raw + 4, expectedDesc, 12) == 0);
@@ -193,32 +211,26 @@ static int testF0idLayout() {
 }
 
 static int testFpe2AndRpmClamp() {
-    // 0 RPM -> 0x0000
     CHECK(lgGramFanEncodeFpe2Pure(0u) == 0x0000u);
 
-    // 1800 RPM -> (1800 << 2) = 7200 = 0x1C20 -> big-endian bytes {0x1C, 0x20} -> LE uint16 0x201C
     uint16_t enc1800 = lgGramFanEncodeFpe2Pure(1800u);
     uint8_t bytes[2];
     std::memcpy(bytes, &enc1800, 2);
     CHECK(bytes[0] == 0x1Cu && bytes[1] == 0x20u);
 
-    // 6000 RPM -> (6000 << 2) = 24000 = 0x5DC0 -> big-endian bytes {0x5D, 0xC0}
     uint16_t enc6000 = lgGramFanEncodeFpe2Pure(6000u);
     std::memcpy(bytes, &enc6000, 2);
     CHECK(bytes[0] == 0x5Du && bytes[1] == 0xC0u);
 
-    // Max 14-bit RPM (16383) -> (16383 << 2) = 0xFFFC -> big-endian {0xFF, 0xFC}
     uint16_t encMax = lgGramFanEncodeFpe2Pure(20000u);
     std::memcpy(bytes, &encMax, 2);
     CHECK(bytes[0] == 0xFFu && bytes[1] == 0xFCu);
 
-    // Clamp checks including uninitialized ACPI TFST 0xFFFFFFFF
     CHECK(lgGramFanClampRpm(0xFFFFFFFFu) == 0u);
     CHECK(lgGramFanClampRpm(0u) == 0u);
     CHECK(lgGramFanClampRpm(2850u) == 2850u);
     CHECK(lgGramFanClampRpm(25000u) == 16383u);
 
-    // Tier clamp checks
     CHECK(lgGramFanClampTier(0u) == 0u);
     CHECK(lgGramFanClampTier(4u) == 4u);
     CHECK(lgGramFanClampTier(5u) == 0u);
@@ -230,54 +242,98 @@ static int testFpe2AndRpmClamp() {
 
 static int testHotkeyAndDebounce() {
     uint32_t trig = 99u;
+    // Fn+F1 (primary + fallbacks) and Fn+F9 (_Q72 Reader Mode)
     CHECK(lgGramFanClassifyHotkey(0x82u, 0x0F070002u, trig) && trig == kLGFanTriggerHotkeyFnF1);
-    CHECK(lgGramFanClassifyHotkey(0x82u, 0x30010051u, trig) && trig == kLGFanTriggerHotkeyFnQ);
     CHECK(lgGramFanClassifyHotkey(0x82u, 0x0F070001u, trig) && trig == kLGFanTriggerHotkeyFnF1);
     CHECK(lgGramFanClassifyHotkey(0x80u, 0x00000070u, trig) && trig == kLGFanTriggerHotkeyFnF1);
+    CHECK(lgGramFanClassifyHotkey(0x82u, 0x0F020000u, trig) && trig == kLGFanTriggerHotkeyFnF9);
 
-    // Non-fan events must NOT match
+    // Fn+Q (0x30010051) MUST BE REJECTED in v0.3.0!
+    CHECK(!lgGramFanClassifyHotkey(0x82u, 0x30010051u, trig));
+    CHECK(!lgGramFanClassifyHotkey(0x80u, 0x30010051u, trig));
+
+    // Other non-fan events must NOT match
     CHECK(!lgGramFanClassifyHotkey(0x82u, 0x00000000u, trig));
     CHECK(!lgGramFanClassifyHotkey(0x82u, 0x00000070u, trig));
     CHECK(!lgGramFanClassifyHotkey(0x80u, 0x0F070002u, trig));
+    CHECK(!lgGramFanClassifyHotkey(0x80u, 0x0F020000u, trig));
     CHECK(!lgGramFanClassifyHotkey(0x81u, 0x0F070002u, trig));
 
     // Debounce window = 250ms
-    const uint64_t w = kLGFanHotkeyDebounceNs; // 250,000,000 ns
-    CHECK(!lgGramFanShouldDebounce(100000000ULL, 0ULL, w));                  // first event
-    CHECK(lgGramFanShouldDebounce(100000000ULL, 100000000ULL, w));           // 0 ns delta
-    CHECK(lgGramFanShouldDebounce(349999999ULL, 100000000ULL, w));           // 249.999999 ms
-    CHECK(!lgGramFanShouldDebounce(350000000ULL, 100000000ULL, w));          // exact 250 ms
-    CHECK(!lgGramFanShouldDebounce(600000000ULL, 100000000ULL, w));          // 500 ms
-    CHECK(!lgGramFanShouldDebounce(50000000ULL, 100000000ULL, w));           // clock rewind guard
+    const uint64_t w = kLGFanHotkeyDebounceNs;
+    CHECK(!lgGramFanShouldDebounce(100000000ULL, 0ULL, w));
+    CHECK(lgGramFanShouldDebounce(100000000ULL, 100000000ULL, w));
+    CHECK(lgGramFanShouldDebounce(349999999ULL, 100000000ULL, w));
+    CHECK(!lgGramFanShouldDebounce(350000000ULL, 100000000ULL, w));
+    CHECK(!lgGramFanShouldDebounce(600000000ULL, 100000000ULL, w));
+    CHECK(!lgGramFanShouldDebounce(50000000ULL, 100000000ULL, w));
 
     gTestsPassed++;
     return 0;
 }
 
-static int testAsyncArgPacking() {
+static int testAsyncArgPackingV3() {
     uint64_t args[kLGFanAsyncArgCount] {};
 
-    // Case 1: Normal positive temperatures
-    lgGramFanPackAsyncArgs(kLGFanModeSilent, 2450u, 0x11u, 58, 41, 37,
-                           kLGFanTriggerHotkeyFnF1, 17u, args);
-    CHECK(args[kLGFanAsyncArgMode] == kLGFanModeSilent);
+    // Case 1: Balanced Performance + Silent Cooling, PL1=28000mW (28W), PL2=56W
+    const uint32_t mapPacked =
+        lgGramPackCoolingMap(kLGFanModeLow, kLGFanModeSilent, kLGFanModeHigh, 56u);
+    lgGramFanPackAsyncArgs(kLGFanModeSilent,
+                           kLGFanPerfBalanced,
+                           kLGFanChangeCooling,
+                           28000u,
+                           56u,
+                           2450u,
+                           0x11u,
+                           mapPacked,
+                           58, 41, 37,
+                           kLGFanTriggerHotkeyFnF9,
+                           17u,
+                           args);
+
+    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMode] & 0xFFu) == kLGFanModeSilent);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 8u) & 0xFFu) == kLGFanPerfBalanced);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 16u) & 0xFFu) == kLGFanChangeCooling);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 24u) & 0xFFFFu) == 28u);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 40u) & 0xFFFFu) == 56u);
+
     CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgRpmDfan] & 0xFFFFFFFFULL) == 2450u);
     CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgRpmDfan] >> 32u) & 0xFFu) == 0x11u);
+    const uint32_t unpackedMap =
+        static_cast<uint32_t>((args[kLGFanAsyncArgRpmDfan] >> 40u) & 0xFFFFFFu);
+    CHECK(lgGramUnpackCoolingForPerf(unpackedMap, kLGFanPerfEco) == kLGFanModeLow);
+    CHECK(lgGramUnpackCoolingForPerf(unpackedMap, kLGFanPerfBalanced) == kLGFanModeSilent);
+    CHECK(lgGramUnpackCoolingForPerf(unpackedMap, kLGFanPerfPerformance) == kLGFanModeHigh);
+
     CHECK(static_cast<int16_t>(args[kLGFanAsyncArgTemps] & 0xFFFFu) == 58);
     CHECK(static_cast<int16_t>((args[kLGFanAsyncArgTemps] >> 16u) & 0xFFFFu) == 41);
     CHECK(static_cast<int16_t>((args[kLGFanAsyncArgTemps] >> 32u) & 0xFFFFu) == 37);
-    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] & 0xFFu) == kLGFanTriggerHotkeyFnF1);
+    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] & 0xFFu) == kLGFanTriggerHotkeyFnF9);
     CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] >> 8u) == 17u);
 
-    // Case 2: Unavailable (-1) temperatures must NOT sign-extend into upper 16-bit slots
-    lgGramFanPackAsyncArgs(kLGFanModeLow, 0u, 0x33u, -1, 42, -1,
-                           kLGFanTriggerWake, 0x12345u, args);
-    CHECK(args[kLGFanAsyncArgMode] == kLGFanModeLow);
+    // Case 2: RawFnF1 delegation + unavailable (-1) temps + rounded PL1 (12500mW -> 13W)
+    lgGramFanPackAsyncArgs(kLGFanModeLow,
+                           kLGFanPerfEco,
+                           kLGFanChangeRawFnF1,
+                           12500u,
+                           18u,
+                           0u,
+                           0x33u,
+                           mapPacked,
+                           -1, 42, -1,
+                           kLGFanTriggerHotkeyFnF1,
+                           0x12345u,
+                           args);
+    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMode] & 0xFFu) == kLGFanModeLow);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 8u) & 0xFFu) == kLGFanPerfEco);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 16u) & 0xFFu) == kLGFanChangeRawFnF1);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 24u) & 0xFFFFu) == 13u);
+    CHECK(static_cast<uint32_t>((args[kLGFanAsyncArgMode] >> 40u) & 0xFFFFu) == 18u);
     CHECK(static_cast<int16_t>(args[kLGFanAsyncArgTemps] & 0xFFFFu) == -1);
     CHECK(static_cast<int16_t>((args[kLGFanAsyncArgTemps] >> 16u) & 0xFFFFu) == 42);
     CHECK(static_cast<int16_t>((args[kLGFanAsyncArgTemps] >> 32u) & 0xFFFFu) == -1);
     CHECK((args[kLGFanAsyncArgTemps] >> 48u) == 0ULL);
-    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] & 0xFFu) == kLGFanTriggerWake);
+    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] & 0xFFu) == kLGFanTriggerHotkeyFnF1);
     CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] >> 8u) == 0x12345u);
 
     gTestsPassed++;
@@ -285,19 +341,16 @@ static int testAsyncArgPacking() {
 }
 
 static int testTemperatures() {
-    // TjMax decoding (MSR 0x1A2 bits 23:16)
     CHECK(lgGramFanDecodeTjMax(100ULL << 16u) == 100u);
     CHECK(lgGramFanDecodeTjMax(105ULL << 16u) == 105u);
-    CHECK(lgGramFanDecodeTjMax(0ULL) == 100u);          // fallback
-    CHECK(lgGramFanDecodeTjMax(200ULL << 16u) == 100u); // out of range fallback
+    CHECK(lgGramFanDecodeTjMax(0ULL) == 100u);
+    CHECK(lgGramFanDecodeTjMax(200ULL << 16u) == 100u);
 
-    // CPU package temp decoding (MSR 0x1B1 bit 31 valid, bits 22:16 readout)
-    CHECK(lgGramFanDecodeCpuPkgTemp(100u, 0ULL) == -1);                       // invalid bit 31
+    CHECK(lgGramFanDecodeCpuPkgTemp(100u, 0ULL) == -1);
     CHECK(lgGramFanDecodeCpuPkgTemp(100u, (1ULL << 31u) | (42ULL << 16u)) == 58);
     CHECK(lgGramFanDecodeCpuPkgTemp(100u, (1ULL << 31u) | (0ULL << 16u)) == 100);
-    CHECK(lgGramFanDecodeCpuPkgTemp(100u, (1ULL << 31u) | (120ULL << 16u)) == 0); // clamped >= 0
+    CHECK(lgGramFanDecodeCpuPkgTemp(100u, (1ULL << 31u) | (120ULL << 16u)) == 0);
 
-    // EC temperature decoding
     CHECK(lgGramFanDecodeEcTemp(0u) == 0);
     CHECK(lgGramFanDecodeEcTemp(47u) == 47);
     CHECK(lgGramFanDecodeEcTemp(125u) == 125);
@@ -309,7 +362,6 @@ static int testTemperatures() {
 }
 
 static int testTierFromRpm() {
-    // OEM IPTZ thresholds: 0 -> 0, <=2500 -> 1, <=2900 -> 2, <=3600 -> 3, >3600 -> 4
     CHECK(lgGramFanTierFromRpm(0u) == 0u);
     CHECK(lgGramFanTierFromRpm(1u) == 1u);
     CHECK(lgGramFanTierFromRpm(1800u) == 1u);
@@ -329,49 +381,36 @@ static int testAutoRpmFallback() {
     uint32_t rpm  = 999u;
     uint32_t kind = 999u;
 
-    // 1. TFN1._FST succeeds with non-zero RPM -> takes priority over EC bytes
     lgGramFanResolveAutoRpm(0, 2450u, 0x34u, 0x12u, 30u, 0x0Au, 0x00u, rpm, kind);
     CHECK(rpm == 2450u && kind == kLGFanRpmActiveFst);
 
-    // 2. TFN1._FST returns 0 (real-hardware bug) -> falls back to FSPD 16-bit LE (0xB4, 0xB5)
-    //    2800 = 0x0AF0 -> ecB4 = 0xF0, ecB5 = 0x0A
     lgGramFanResolveAutoRpm(0, 0u, 0xF0u, 0x0Au, 30u, 0x00u, 0x1Cu, rpm, kind);
     CHECK(rpm == 2800u && kind == kLGFanRpmActiveFspdEcrx);
 
-    //    TFN1._FST returns 0xFFFFFFFF (ECAV==0 sentinel) -> also falls back to FSPD
     lgGramFanResolveAutoRpm(0, 0xFFFFFFFFu, 0xDCu, 0x05u, 0u, 0u, 0u, rpm, kind);
     CHECK(rpm == 1500u && kind == kLGFanRpmActiveFspdEcrx);
 
-    //    TFN1._FST fails (kr != 0) -> falls back to FSPD
     lgGramFanResolveAutoRpm(-1, 2450u, 0xDCu, 0x05u, 0u, 0u, 0u, rpm, kind);
     CHECK(rpm == 1500u && kind == kLGFanRpmActiveFspdEcrx);
 
-    //    FSPD > 12000 (e.g. 0xFFFF garbage) rejected -> falls back to FRPM (0xCB * 100)
     lgGramFanResolveAutoRpm(0, 0u, 0xFFu, 0xFFu, 27u, 0x0Bu, 0xB8u, rpm, kind);
     CHECK(rpm == 2700u && kind == kLGFanRpmActiveFrpm100);
 
-    // 3. FSPD == 0 and FRPM == 120 -> 12000 RPM (upper bound accepted)
     lgGramFanResolveAutoRpm(0, 0u, 0u, 0u, 120u, 0u, 0u, rpm, kind);
     CHECK(rpm == 12000u && kind == kLGFanRpmActiveFrpm100);
 
-    //    FRPM > 120 (e.g. 121 or 0xFF) rejected -> falls back to CFSH/CFSP (0xAE, 0xAF)
-    //    Case 4a: direct 16-bit BE RPM in (121..12000): 3200 = 0x0C80
     lgGramFanResolveAutoRpm(0, 0u, 0u, 0u, 0xFFu, 0x0Cu, 0x80u, rpm, kind);
     CHECK(rpm == 3200u && kind == kLGFanRpmActiveCfsp);
 
-    //    Case 4b: small CFSP <= 120 (ecAE == 0, ecAF == 24) -> 24 * 100 = 2400 RPM
     lgGramFanResolveAutoRpm(0, 0u, 0u, 0u, 0u, 0x00u, 24u, rpm, kind);
     CHECK(rpm == 2400u && kind == kLGFanRpmActiveCfsp);
 
-    //    Case 4c: CFSH/CFSP == 121 -> direct 121 RPM (boundary > 120)
     lgGramFanResolveAutoRpm(0, 0u, 0u, 0u, 0u, 0x00u, 121u, rpm, kind);
     CHECK(rpm == 121u && kind == kLGFanRpmActiveCfsp);
 
-    //    Case 4d: CFSH/CFSP > 12000 (e.g. 0xFFFF) rejected -> None
     lgGramFanResolveAutoRpm(0, 0u, 0u, 0u, 0u, 0xFFu, 0xFFu, rpm, kind);
     CHECK(rpm == 0u && kind == kLGFanRpmActiveNone);
 
-    // 5. All zero -> 0 RPM, None
     lgGramFanResolveAutoRpm(0, 0u, 0u, 0u, 0u, 0u, 0u, rpm, kind);
     CHECK(rpm == 0u && kind == kLGFanRpmActiveNone);
 
@@ -387,28 +426,16 @@ static int testCustomRpmDecoders() {
     CHECK(!lgGramFanRpmSourceIs16Bit(kLGFanRpmSourceEc8x25));
     CHECK(!lgGramFanRpmSourceIs16Bit(kLGFanRpmSourceAuto));
 
-    // Ec16Le: 0x09C4 = 2500 -> b0=0xC4, b1=0x09
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc16Le, 0xC4u, 0x09u) == 2500u);
-    // Ec16Le clamped to 16383
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc16Le, 0xFFu, 0xFFu) == 16383u);
-
-    // Ec16Be: 0x0D48 = 3400 -> b0=0x0D, b1=0x48
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc16Be, 0x0Du, 0x48u) == 3400u);
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc16Be, 0xFFu, 0xFFu) == 16383u);
-
-    // Ec8x100: 32 * 100 = 3200; 255 * 100 = 25500 -> clamped to 16383
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc8x100, 32u, 0xAAu) == 3200u);
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc8x100, 255u, 0u) == 16383u);
-
-    // Ec8x50: 48 * 50 = 2400; 255 * 50 = 12750
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc8x50, 48u, 0xBBu) == 2400u);
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc8x50, 255u, 0u) == 12750u);
-
-    // Ec8x25: 100 * 25 = 2500; 255 * 25 = 6375
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc8x25, 100u, 0xCCu) == 2500u);
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceEc8x25, 255u, 0u) == 6375u);
-
-    // Non-custom sources return 0
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceAuto, 0x50u, 0x10u) == 0u);
     CHECK(lgGramFanDecodeCustomRpm(kLGFanRpmSourceFst, 0x50u, 0x10u) == 0u);
     CHECK(lgGramFanDecodeCustomRpm(99u, 0x50u, 0x10u) == 0u);
@@ -424,54 +451,172 @@ static int testBootAndWakeEnforceGuard() {
     CHECK(!st.userOverridden);
     CHECK(!st.isWakeEnforce);
 
-    // Tick 1: DFAN already 0x33 for Low -> no re-apply needed
     CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x33u));
     CHECK(st.ticksRemaining == 19u);
-
-    // Tick 2: LGEC._REG -> N047(0) clobbered DFAN to 0x00 -> MUST enforce!
     CHECK(lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
     CHECK(st.ticksRemaining == 18u);
 
-    // Drain remaining 18 ticks while DFAN == 0x33
     for (uint32_t i = 0; i < 18u; ++i) {
         CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x33u));
     }
     CHECK(st.ticksRemaining == 0u);
-
-    // Tick 21: boot window expired -> must NOT enforce even if DFAN drifts
     CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
 
-    // User override mid-boot: must immediately disarm boot guard
     lgGramFanEnforceInitBoot(st);
-    CHECK(st.ticksRemaining == 20u);
     lgGramFanEnforceOnUserChange(st);
-    CHECK(st.userOverridden);
-    CHECK(!st.isWakeEnforce);
-    CHECK(st.ticksRemaining == 0u);
+    CHECK(st.userOverridden && !st.isWakeEnforce && st.ticksRemaining == 0u);
     CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
 
-    // S0ix wake AFTER user had previously overridden mode:
-    // Post-wake guard MUST still enforce user's chosen mode (e.g. Silent=0x11) for 6 ticks!
     lgGramFanEnforceOnWake(st);
-    CHECK(st.userOverridden);
-    CHECK(st.isWakeEnforce);
-    CHECK(st.ticksRemaining == 6u);
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u)); // tick 1 (5 left)
-    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));  // tick 2 (4 left): firmware reset -> enforce!
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u)); // tick 3 (3 left)
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u)); // tick 4 (2 left)
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u)); // tick 5 (1 left)
-    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));  // tick 6 (0 left): still active on final tick!
-    CHECK(st.ticksRemaining == 0u);
-    CHECK(!st.isWakeEnforce);                                  // cleared when countdown expires
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u)); // tick 7: expired
+    CHECK(st.userOverridden && st.isWakeEnforce && st.ticksRemaining == 6u);
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
+    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
+    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
+    CHECK(st.ticksRemaining == 0u && !st.isWakeEnforce);
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
 
-    // User change mid-wake guard: immediately cancels wake guard so we never fight the user
     lgGramFanEnforceOnWake(st);
-    CHECK(st.isWakeEnforce && st.ticksRemaining == 6u);
     lgGramFanEnforceOnUserChange(st);
     CHECK(!st.isWakeEnforce && st.ticksRemaining == 0u);
     CHECK(!lgGramFanEnforceTick(st, kLGFanModeHigh, 0x00u));
+
+    gTestsPassed++;
+    return 0;
+}
+
+static int testRaplDecodeEncodeAndTargets() {
+    // Typical Raptor Lake-P MSR 0x610: shift=3 (1/8 W), PL1=28W (224=0x00E0), PL2=64W (512=0x0200),
+    // time windows in [23:17] = 0x5A, [55:49] = 0x24, reserved bits [31:24]=0xAB, [62:56]=0x3C.
+    const uint64_t factoryBase =
+        (static_cast<uint64_t>(0x3Cu) << 56u) |
+        (static_cast<uint64_t>(0x24u) << 49u) |
+        (1ULL << 48u) | (1ULL << 47u) |
+        (static_cast<uint64_t>(64u << 3u) << 32u) |
+        (static_cast<uint64_t>(0xABu) << 24u) |
+        (static_cast<uint64_t>(0x5Au) << 17u) |
+        (1ULL << 16u) | (1ULL << 15u) |
+        static_cast<uint64_t>(28u << 3u);
+
+    // Decode mW and rounded W
+    CHECK(lgGramRaplDecodeMilliwatts(factoryBase, 3u, false) == 28000u);
+    CHECK(lgGramRaplDecodeMilliwatts(factoryBase, 3u, true)  == 64000u);
+    CHECK(lgGramRaplDecodeWatts(factoryBase, 3u, false) == 28u);
+    CHECK(lgGramRaplDecodeWatts(factoryBase, 3u, true)  == 64u);
+
+    // Fractional watts rounding: 12.5W (raw=100 @ shift=3) -> 12500mW, 13W rounded
+    const uint64_t fracReg = 100ULL | (148ULL << 32u); // 12.5W / 18.5W
+    CHECK(lgGramRaplDecodeMilliwatts(fracReg, 3u, false) == 12500u);
+    CHECK(lgGramRaplDecodeWatts(fracReg, 3u, false) == 13u);
+    CHECK(lgGramRaplDecodeMilliwatts(fracReg, 3u, true) == 18500u);
+    CHECK(lgGramRaplDecodeWatts(fracReg, 3u, true) == 19u);
+
+    // Invalid shift (> 8) safely returns 0
+    CHECK(lgGramRaplDecodeMilliwatts(factoryBase, 9u, false) == 0u);
+    CHECK(lgGramRaplDecodeWatts(factoryBase, 15u, true) == 0u);
+
+    // Build register for Eco (12W / 18W) EVEN IF baseReg mistakenly had LOCK bit 63 set:
+    // LOCK bit MUST be cleared, time-window & reserved bits MUST be preserved, enable/clamp set!
+    const uint64_t lockedBase = factoryBase | (1ULL << 63u);
+    const uint64_t ecoReg = lgGramRaplBuildReg(lockedBase, 3u, 12u, 18u);
+    CHECK(((ecoReg >> 63u) & 1ULL) == 0ULL);                          // LOCK bit ALWAYS 0!
+    CHECK(lgGramRaplDecodeMilliwatts(ecoReg, 3u, false) == 12000u);   // PL1 = 12W
+    CHECK(lgGramRaplDecodeMilliwatts(ecoReg, 3u, true)  == 18000u);   // PL2 = 18W
+    CHECK(((ecoReg >> 15u) & 3ULL) == 3ULL);                          // PL1 enable + clamp
+    CHECK(((ecoReg >> 47u) & 3ULL) == 3ULL);                          // PL2 enable + clamp
+    // Preserved time windows and reserved fields
+    CHECK(((ecoReg >> 17u) & 0x7FULL) == 0x5Au);
+    CHECK(((ecoReg >> 24u) & 0xFFULL) == 0xABu);
+    CHECK(((ecoReg >> 49u) & 0x7FULL) == 0x24u);
+    CHECK(((ecoReg >> 56u) & 0x7FULL) == 0x3Cu);
+
+    // Clamp extreme PL1/PL2 inputs to 15-bit max 0x7FFF and min 1
+    const uint64_t clampedReg = lgGramRaplBuildReg(0ULL, 3u, 0u, 99999u);
+    CHECK((clampedReg & 0x7FFFULL) == 1ULL);
+    CHECK(((clampedReg >> 32u) & 0x7FFFULL) == 0x7FFFULL);
+    CHECK(((clampedReg >> 63u) & 1ULL) == 0ULL);
+
+    // Target watts calculation
+    uint32_t p1 = 0u, p2 = 0u;
+    // Standard 28W / 56W boot BIOS
+    lgGramPerfTargetWatts(kLGFanPerfEco, 28u, 56u, p1, p2);
+    CHECK(p1 == 12u && p2 == 18u);
+    lgGramPerfTargetWatts(kLGFanPerfBalanced, 28u, 56u, p1, p2);
+    CHECK(p1 == 28u && p2 == 56u);
+    lgGramPerfTargetWatts(kLGFanPerfPerformance, 28u, 56u, p1, p2);
+    CHECK(p1 == 38u && p2 == 56u);
+
+    // Lower 20W / 45W boot BIOS -> Eco=12/18, Balanced=20/45, Perf=38/56
+    lgGramPerfTargetWatts(kLGFanPerfEco, 20u, 45u, p1, p2);
+    CHECK(p1 == 12u && p2 == 18u);
+    lgGramPerfTargetWatts(kLGFanPerfBalanced, 20u, 45u, p1, p2);
+    CHECK(p1 == 20u && p2 == 45u);
+    lgGramPerfTargetWatts(kLGFanPerfPerformance, 20u, 45u, p1, p2);
+    CHECK(p1 == 38u && p2 == 56u);
+
+    // High 50W / 80W boot BIOS -> Performance capped at 45W / 64W
+    lgGramPerfTargetWatts(kLGFanPerfPerformance, 50u, 80u, p1, p2);
+    CHECK(p1 == 45u && p2 == 64u);
+
+    // Out-of-range boot BIOS (0W / 0W) -> normalized to 28W / 56W
+    lgGramPerfTargetWatts(kLGFanPerfBalanced, 0u, 0u, p1, p2);
+    CHECK(p1 == 28u && p2 == 56u);
+
+    // Effective limit arbitration: min of readable positive MSR & MMIO
+    uint32_t effPl1Mw = 0u, effPl2W = 0u;
+    const uint64_t reg28_56 = lgGramRaplBuildReg(0ULL, 3u, 28u, 56u);
+    const uint64_t reg12_18 = lgGramRaplBuildReg(0ULL, 3u, 12u, 18u);
+    lgGramRaplEffectiveLimits(true, reg28_56, true, reg12_18, 3u, effPl1Mw, effPl2W);
+    CHECK(effPl1Mw == 12000u && effPl2W == 18u);
+    // MSR readable only
+    lgGramRaplEffectiveLimits(true, reg28_56, false, 0ULL, 3u, effPl1Mw, effPl2W);
+    CHECK(effPl1Mw == 28000u && effPl2W == 56u);
+    // MMIO zero (unprogrammed) does not mask valid MSR
+    lgGramRaplEffectiveLimits(true, reg28_56, true, 0ULL, 3u, effPl1Mw, effPl2W);
+    CHECK(effPl1Mw == 28000u && effPl2W == 56u);
+
+    gTestsPassed++;
+    return 0;
+}
+
+static int testPerPerfCoolingMemory() {
+    // Default remembered cooling map: Eco=Low(3), Balanced=Low(3), Performance=High(2)
+    uint32_t map[kLGFanPerfCount] = {
+        lgGramDefaultCoolingForPerf(kLGFanPerfEco),
+        lgGramDefaultCoolingForPerf(kLGFanPerfBalanced),
+        lgGramDefaultCoolingForPerf(kLGFanPerfPerformance),
+    };
+    CHECK(map[kLGFanPerfEco]         == kLGFanModeLow);
+    CHECK(map[kLGFanPerfBalanced]    == kLGFanModeLow);
+    CHECK(map[kLGFanPerfPerformance] == kLGFanModeHigh);
+
+    // Simulate user in Balanced setting Silent cooling, switching to Performance -> Eco -> Balanced
+    uint32_t curPerf = kLGFanPerfBalanced;
+    map[curPerf] = kLGFanModeSilent; // Balanced -> Silent
+
+    curPerf = lgGramPerfNextMode(curPerf); // -> Performance
+    CHECK(curPerf == kLGFanPerfPerformance);
+    CHECK(map[curPerf] == kLGFanModeHigh);
+
+    curPerf = lgGramPerfNextMode(curPerf); // -> Eco
+    CHECK(curPerf == kLGFanPerfEco);
+    CHECK(map[curPerf] == kLGFanModeLow);
+
+    curPerf = lgGramPerfNextMode(curPerf); // -> Balanced
+    CHECK(curPerf == kLGFanPerfBalanced);
+    CHECK(map[curPerf] == kLGFanModeSilent); // Automatically recovered!
+
+    // Pack & unpack with PL2 watts (clamped to 255)
+    const uint32_t packed = lgGramPackCoolingMap(map[0], map[1], map[2], 56u);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfEco)         == kLGFanModeLow);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfBalanced)    == kLGFanModeSilent);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfPerformance) == kLGFanModeHigh);
+    CHECK(lgGramUnpackPl2Watts(packed) == 56u);
+
+    const uint32_t packedClamp = lgGramPackCoolingMap(0u, 1u, 2u, 500u);
+    CHECK(lgGramUnpackPl2Watts(packedClamp) == 255u);
 
     gTestsPassed++;
     return 0;
@@ -483,12 +628,14 @@ int main() {
     if (testF0idLayout() != 0) return 1;
     if (testFpe2AndRpmClamp() != 0) return 1;
     if (testHotkeyAndDebounce() != 0) return 1;
-    if (testAsyncArgPacking() != 0) return 1;
+    if (testAsyncArgPackingV3() != 0) return 1;
     if (testTemperatures() != 0) return 1;
     if (testTierFromRpm() != 0) return 1;
     if (testAutoRpmFallback() != 0) return 1;
     if (testCustomRpmDecoders() != 0) return 1;
     if (testBootAndWakeEnforceGuard() != 0) return 1;
+    if (testRaplDecodeEncodeAndTargets() != 0) return 1;
+    if (testPerPerfCoolingMemory() != 0) return 1;
 
     std::printf("ALL %d LGGramFan unit test groups PASSED!\n", gTestsPassed);
     return 0;

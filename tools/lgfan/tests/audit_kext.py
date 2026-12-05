@@ -32,9 +32,9 @@ def audit_plist(plist_path: Path):
     data = plistlib.loads(plist_path.read_bytes())
     assert data["CFBundleIdentifier"] == "com.lggram.LGGramFan", "CFBundleIdentifier mismatch"
     assert data["CFBundleExecutable"] == "LGGramFan", "CFBundleExecutable mismatch"
-    assert data["CFBundleVersion"] == "0.2.0", f"Expected CFBundleVersion 0.2.0, got {data['CFBundleVersion']}"
-    assert data["CFBundleShortVersionString"] == "0.2.0", (
-        f"Expected CFBundleShortVersionString 0.2.0, got {data['CFBundleShortVersionString']}"
+    assert data["CFBundleVersion"] == "0.3.0", f"Expected CFBundleVersion 0.3.0, got {data['CFBundleVersion']}"
+    assert data["CFBundleShortVersionString"] == "0.3.0", (
+        f"Expected CFBundleShortVersionString 0.3.0, got {data['CFBundleShortVersionString']}"
     )
     assert data["OSBundleRequired"] == "Root", "OSBundleRequired must be Root"
     pers = data["IOKitPersonalities"]["LGGramFan"]
@@ -48,6 +48,7 @@ def audit_plist(plist_path: Path):
         "as.vit9696.Lilu": "1.2.0",
         "as.vit9696.VirtualSMC": "1.0.0",
         "com.apple.iokit.IOACPIFamily": "1.0.0d1",
+        "com.apple.iokit.IOPCIFamily": "2.9",
         "com.apple.kpi.bsd": "12.0.0",
         "com.apple.kpi.iokit": "12.0.0",
         "com.apple.kpi.libkern": "12.0.0",
@@ -134,6 +135,7 @@ def audit_symbols(bin_path: Path, kdk_ext: Path, lilu_kext: Path, vsmc_kext: Pat
         ("com.apple.kpi.mach", kdk_ext / "System.kext/PlugIns/Mach.kext/Mach", True),
         ("com.apple.kpi.unsupported", kdk_ext / "System.kext/PlugIns/Unsupported.kext/Unsupported", True),
         ("com.apple.iokit.IOACPIFamily", kdk_ext / "IOACPIFamily.kext/Contents/MacOS/IOACPIFamily", False),
+        ("com.apple.iokit.IOPCIFamily", kdk_ext / "IOPCIFamily.kext/Contents/MacOS/IOPCIFamily", False),
         ("as.vit9696.Lilu", lilu_kext / "Contents/MacOS/Lilu", False),
         ("as.vit9696.VirtualSMC", vsmc_kext / "Contents/MacOS/VirtualSMC", False),
     ]
@@ -184,9 +186,9 @@ def audit_symbols(bin_path: Path, kdk_ext: Path, lilu_kext: Path, vsmc_kext: Pat
     )
     key_syms = [
         s for s in undef
-        if any(tok in s for tok in ("VirtualSMC", "__Zn", "__Zd", "qsort", "evector", "rdmsr", "encodeFp", "encodeSp", "IOACPI"))
+        if any(tok in s for tok in ("VirtualSMC", "__Zn", "__Zd", "qsort", "evector", "rdmsr", "encodeFp", "encodeSp", "IOACPI", "IOPCI"))
     ]
-    print("Key C++ / VirtualSMC / ACPI / MSR symbols (compared vs SMCBatteryManager):")
+    print("Key C++ / VirtualSMC / ACPI / PCI / MSR symbols (compared vs SMCBatteryManager):")
     for s in sorted(key_syms):
         in_ref = "also in SMCBatteryManager" if s in ref_undef else "LGGramFan-specific"
         print(f"  {s}  [{sym_map.get(s, ['MISSING'])[0]}] ({in_ref})")

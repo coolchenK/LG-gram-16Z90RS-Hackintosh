@@ -15,25 +15,61 @@ static constexpr const char *kLGFanReloadPrefsNotificationName = "com.lggram.lgf
 static constexpr const char *kLGFanHudPrefsDomain              = "com.lggram.lgfan-hud";
 static constexpr const char *kLGFanPrefKeyF1HotkeyMode         = "F1HotkeyMode";
 
-static constexpr const char *kLGFanOsdKeyMode    = "mode";
-static constexpr const char *kLGFanOsdKeyRpm     = "rpm";
-static constexpr const char *kLGFanOsdKeyCpuTemp = "cpuTemp";
-static constexpr const char *kLGFanOsdKeyEcTmp1  = "ecTmp1";
-static constexpr const char *kLGFanOsdKeyEcTmp2  = "ecTmp2";
-static constexpr const char *kLGFanOsdKeyDfan    = "dfan";
-static constexpr const char *kLGFanOsdKeyTrigger = "trigger";
-static constexpr const char *kLGFanOsdKeySeq     = "seq";
+static constexpr const char *kLGFanPrefKeyCoolingForEco         = "CoolingForEco";
+static constexpr const char *kLGFanPrefKeyCoolingForBalanced    = "CoolingForBalanced";
+static constexpr const char *kLGFanPrefKeyCoolingForPerformance = "CoolingForPerformance";
+
+static constexpr const char *kLGFanOsdKeyMode       = "mode";
+static constexpr const char *kLGFanOsdKeyPerfMode   = "perfMode";
+static constexpr const char *kLGFanOsdKeyChangeKind = "changeKind";
+static constexpr const char *kLGFanOsdKeyPl1Watts   = "pl1Watts";
+static constexpr const char *kLGFanOsdKeyPl2Watts   = "pl2Watts";
+static constexpr const char *kLGFanOsdKeyRpm        = "rpm";
+static constexpr const char *kLGFanOsdKeyCpuTemp    = "cpuTemp";
+static constexpr const char *kLGFanOsdKeyEcTmp1     = "ecTmp1";
+static constexpr const char *kLGFanOsdKeyEcTmp2     = "ecTmp2";
+static constexpr const char *kLGFanOsdKeyDfan       = "dfan";
+static constexpr const char *kLGFanOsdKeyTrigger    = "trigger";
+static constexpr const char *kLGFanOsdKeySeq        = "seq";
 
 struct LGGramFanAsyncEvent {
-    uint32_t mode;
-    uint32_t fanRpm;
-    uint32_t dfanRaw;
-    int16_t  cpuPkgTempC;
-    int16_t  ecTmp1C;
-    int16_t  ecTmp2C;
-    uint32_t triggerSource;
-    uint32_t changeSeq;
+    uint32_t coolingMode;      // LGGramFanMode (0..3)
+    uint32_t perfMode;         // LGGramPerfMode (0..2)
+    uint32_t changeKind;       // LGGramFanChangeKind (0=Cooling, 1=Performance, 2=RawFnF1)
+    uint32_t pl1Watts;         // Active PL1 in watts (0 if unavailable)
+    uint32_t pl2Watts;         // Active PL2 in watts (0 if unavailable)
+    uint32_t fanRpm;           // Live fan RPM (0 if no tachometer)
+    uint32_t dfanRaw;          // Raw EC 0xCF byte
+    uint32_t coolingMapPacked; // Low 24 bits: b0=cool(Eco), b1=cool(Balanced), b2=cool(Perf)
+    int16_t  cpuPkgTempC;      // CPU package temp in C (-1 if unavailable)
+    int16_t  ecTmp1C;          // EC 0xC8 PCH VR temp in C (-1 if unavailable)
+    int16_t  ecTmp2C;          // EC 0xC9 MB temp in C (-1 if unavailable)
+    uint32_t triggerSource;    // LGGramFanTrigger
+    uint32_t changeSeq;        // Monotonic sequence counter
 };
+
+static inline bool lgFanIsValidMode(uint32_t mode) {
+    return mode <= kLGFanModeLow;
+}
+
+static inline bool lgFanIsValidPerfMode(uint32_t perfMode) {
+    return perfMode < kLGFanPerfCount;
+}
+
+// Modifier detection for Option/Shift/Control + Fn+F1 (zero-TCC CGEventSourceFlagsState):
+// Shift = 0x20000, Control = 0x40000, Alternate/Option = 0x80000 -> mask 0xE0000
+static inline bool lgFanModifiersRequestCooling(uint64_t cgFlags) {
+    return (cgFlags & 0xE0000ULL) != 0ULL;
+}
+
+static inline const char *lgFanPrefKeyForPerfMode(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return kLGFanPrefKeyCoolingForEco;
+        case kLGFanPerfBalanced:    return kLGFanPrefKeyCoolingForBalanced;
+        case kLGFanPerfPerformance: return kLGFanPrefKeyCoolingForPerformance;
+        default:                    return nullptr;
+    }
+}
 
 static inline uint64_t lgFanPackTempsArg(int32_t cpuPkgTempC, int32_t ecTmp1C, int32_t ecTmp2C) {
     uint64_t c  = static_cast<uint64_t>(static_cast<uint16_t>(static_cast<int16_t>(cpuPkgTempC)));
@@ -43,36 +79,62 @@ static inline uint64_t lgFanPackTempsArg(int32_t cpuPkgTempC, int32_t ecTmp1C, i
 }
 
 static inline void lgFanPackAsyncArgs(const LGGramFanAsyncEvent &ev, uint64_t outArgs[kLGFanAsyncArgCount]) {
-    outArgs[kLGFanAsyncArgMode]    = static_cast<uint64_t>(ev.mode);
-    outArgs[kLGFanAsyncArgRpmDfan] = static_cast<uint64_t>(ev.fanRpm)
-                                   | (static_cast<uint64_t>(ev.dfanRaw & 0xFFu) << 32);
-    outArgs[kLGFanAsyncArgTemps]   = lgFanPackTempsArg(ev.cpuPkgTempC, ev.ecTmp1C, ev.ecTmp2C);
-    outArgs[kLGFanAsyncArgMeta]    = static_cast<uint64_t>(ev.triggerSource & 0xFFu)
-                                   | (static_cast<uint64_t>(ev.changeSeq) << 8);
+    outArgs[kLGFanAsyncArgMode] =
+          static_cast<uint64_t>(ev.coolingMode & 0xFFu)
+        | (static_cast<uint64_t>(ev.perfMode & 0xFFu) << 8)
+        | (static_cast<uint64_t>(ev.changeKind & 0xFFu) << 16)
+        | (static_cast<uint64_t>(ev.pl1Watts & 0xFFFFu) << 24)
+        | (static_cast<uint64_t>(ev.pl2Watts & 0xFFFFu) << 40);
+
+    outArgs[kLGFanAsyncArgRpmDfan] =
+          static_cast<uint64_t>(ev.fanRpm)
+        | (static_cast<uint64_t>(ev.dfanRaw & 0xFFu) << 32)
+        | (static_cast<uint64_t>(ev.coolingMapPacked & 0xFFFFFFu) << 40);
+
+    outArgs[kLGFanAsyncArgTemps] = lgFanPackTempsArg(ev.cpuPkgTempC, ev.ecTmp1C, ev.ecTmp2C);
+
+    outArgs[kLGFanAsyncArgMeta] =
+          static_cast<uint64_t>(ev.triggerSource & 0xFFu)
+        | (static_cast<uint64_t>(ev.changeSeq) << 8);
 }
 
 static inline LGGramFanAsyncEvent lgFanUnpackAsyncArgs(const uint64_t *args, uint32_t numArgs) {
     LGGramFanAsyncEvent ev{};
-    ev.mode          = kLGFanModeUnknown;
-    ev.fanRpm        = 0u;
-    ev.dfanRaw       = 0xFFu;
-    ev.cpuPkgTempC   = -1;
-    ev.ecTmp1C       = -1;
-    ev.ecTmp2C       = -1;
-    ev.triggerSource = kLGFanTriggerOther;
-    ev.changeSeq     = 0u;
+    ev.coolingMode      = kLGFanModeUnknown;
+    ev.perfMode         = kLGFanPerfBalanced;
+    ev.changeKind       = kLGFanChangeCooling;
+    ev.pl1Watts         = 0u;
+    ev.pl2Watts         = 0u;
+    ev.fanRpm           = 0u;
+    ev.dfanRaw          = 0xFFu;
+    ev.coolingMapPacked = lgGramPackCoolingMap(
+        lgGramDefaultCoolingForPerf(kLGFanPerfEco),
+        lgGramDefaultCoolingForPerf(kLGFanPerfBalanced),
+        lgGramDefaultCoolingForPerf(kLGFanPerfPerformance),
+        0u) & 0xFFFFFFu;
+    ev.cpuPkgTempC      = -1;
+    ev.ecTmp1C          = -1;
+    ev.ecTmp2C          = -1;
+    ev.triggerSource    = kLGFanTriggerOther;
+    ev.changeSeq        = 0u;
 
     if (!args) {
         return ev;
     }
 
     if (numArgs > kLGFanAsyncArgMode) {
-        ev.mode = static_cast<uint32_t>(args[kLGFanAsyncArgMode] & 0xFFFFFFFFu);
+        uint64_t a0 = args[kLGFanAsyncArgMode];
+        ev.coolingMode = static_cast<uint32_t>(a0 & 0xFFu);
+        ev.perfMode    = static_cast<uint32_t>((a0 >> 8) & 0xFFu);
+        ev.changeKind  = static_cast<uint32_t>((a0 >> 16) & 0xFFu);
+        ev.pl1Watts    = static_cast<uint32_t>((a0 >> 24) & 0xFFFFu);
+        ev.pl2Watts    = static_cast<uint32_t>((a0 >> 40) & 0xFFFFu);
     }
     if (numArgs > kLGFanAsyncArgRpmDfan) {
         uint64_t rd = args[kLGFanAsyncArgRpmDfan];
-        ev.fanRpm  = static_cast<uint32_t>(rd & 0xFFFFFFFFu);
-        ev.dfanRaw = static_cast<uint32_t>((rd >> 32) & 0xFFu);
+        ev.fanRpm           = static_cast<uint32_t>(rd & 0xFFFFFFFFu);
+        ev.dfanRaw          = static_cast<uint32_t>((rd >> 32) & 0xFFu);
+        ev.coolingMapPacked = static_cast<uint32_t>((rd >> 40) & 0xFFFFFFu);
     }
     if (numArgs > kLGFanAsyncArgTemps) {
         uint64_t t = args[kLGFanAsyncArgTemps];
@@ -86,10 +148,6 @@ static inline LGGramFanAsyncEvent lgFanUnpackAsyncArgs(const uint64_t *args, uin
         ev.changeSeq     = static_cast<uint32_t>((m >> 8) & 0xFFFFFFFFu);
     }
     return ev;
-}
-
-static inline bool lgFanIsValidMode(uint32_t mode) {
-    return mode <= kLGFanModeLow;
 }
 
 static inline bool lgFanDecodeFnlkBit(uint8_t ec73) {
@@ -106,6 +164,32 @@ static inline uint16_t lgFanDecodeU16Le(uint8_t lo, uint8_t hi) {
 
 static inline uint16_t lgFanDecodeU16Be(uint8_t hi, uint8_t lo) {
     return static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | static_cast<uint16_t>(lo));
+}
+
+struct LGGramRaplDecoded {
+    double pl1Watts;
+    double pl2Watts;
+    bool   pl1Enabled;
+    bool   pl1Clamped;
+    bool   pl2Enabled;
+    bool   pl2Clamped;
+    bool   locked;
+};
+
+static inline LGGramRaplDecoded lgFanDecodeRaplReg(uint64_t raw, uint32_t powerUnitShift) {
+    LGGramRaplDecoded d{};
+    uint32_t shift = (powerUnitShift <= 15u) ? powerUnitShift : 3u;
+    double divisor = static_cast<double>(1u << shift);
+    uint32_t pl1Raw = static_cast<uint32_t>(raw & 0x7FFFu);
+    uint32_t pl2Raw = static_cast<uint32_t>((raw >> 32) & 0x7FFFu);
+    d.pl1Watts   = static_cast<double>(pl1Raw) / divisor;
+    d.pl2Watts   = static_cast<double>(pl2Raw) / divisor;
+    d.pl1Enabled = ((raw >> 15) & 1ULL) != 0;
+    d.pl1Clamped = ((raw >> 16) & 1ULL) != 0;
+    d.pl2Enabled = ((raw >> 47) & 1ULL) != 0;
+    d.pl2Clamped = ((raw >> 48) & 1ULL) != 0;
+    d.locked     = ((raw >> 63) & 1ULL) != 0;
+    return d;
 }
 
 static inline std::string lgFanLowerAscii(const char *s) {
@@ -144,6 +228,26 @@ static inline bool lgFanParseMode(const char *raw, uint32_t &outMode) {
     return false;
 }
 
+static inline bool lgFanParsePerfMode(const char *raw, uint32_t &outPerf) {
+    if (!raw || raw[0] == '\0') {
+        return false;
+    }
+    std::string s = lgFanLowerAscii(raw);
+    if (s == "eco" || s == "save" || s == "powersave" || s == "0" || s == "节能") {
+        outPerf = kLGFanPerfEco;
+        return true;
+    }
+    if (s == "balanced" || s == "normal" || s == "std" || s == "standard" || s == "1" || s == "标准" || s == "均衡") {
+        outPerf = kLGFanPerfBalanced;
+        return true;
+    }
+    if (s == "performance" || s == "perf" || s == "high" || s == "boost" || s == "2" || s == "高性能" || s == "性能") {
+        outPerf = kLGFanPerfPerformance;
+        return true;
+    }
+    return false;
+}
+
 static inline bool lgFanParseTrigger(const char *raw, uint32_t &outTrigger) {
     if (!raw || raw[0] == '\0') {
         return false;
@@ -161,15 +265,20 @@ static inline bool lgFanParseTrigger(const char *raw, uint32_t &outTrigger) {
         outTrigger = kLGFanTriggerHotkeyFnF1;
         return true;
     }
-    if (s == "fn+q" || s == "fnq" || s == "fn_q" || s == "3") {
-        outTrigger = kLGFanTriggerHotkeyFnQ;
+    if (s == "fn+f9" || s == "fnf9" || s == "fn_f9" || s == "3") {
+        outTrigger = kLGFanTriggerHotkeyFnF9;
         return true;
     }
-    if (s == "cli" || s == "4") {
+    if (s == "mod_fn_f1" || s == "mod+fn+f1" || s == "modfnf1" ||
+        s == "opt_fn_f1" || s == "shift_fn_f1" || s == "4") {
+        outTrigger = kLGFanTriggerHotkeyModFnF1;
+        return true;
+    }
+    if (s == "cli" || s == "5") {
         outTrigger = kLGFanTriggerCli;
         return true;
     }
-    if (s == "auto" || s == "other" || s == "5") {
+    if (s == "auto" || s == "other" || s == "6") {
         outTrigger = kLGFanTriggerOther;
         return true;
     }
@@ -394,6 +503,10 @@ static inline bool lgFanParseRpmSourceSpec(const char *raw,
     return true;
 }
 
+// ============================================================================
+// Cooling Mode Metadata
+// ============================================================================
+
 static inline const char *lgFanModeKey(uint32_t mode) {
     switch (mode) {
         case kLGFanModeLow:    return "low";
@@ -401,6 +514,26 @@ static inline const char *lgFanModeKey(uint32_t mode) {
         case kLGFanModeNormal: return "normal";
         case kLGFanModeHigh:   return "high";
         default:               return "unknown";
+    }
+}
+
+static inline const char *lgFanModeShortZh(uint32_t mode) {
+    switch (mode) {
+        case kLGFanModeLow:    return "极静";
+        case kLGFanModeSilent: return "安静";
+        case kLGFanModeNormal: return "标准";
+        case kLGFanModeHigh:   return "高性能";
+        default:               return "未知";
+    }
+}
+
+static inline const char *lgFanModeShortEn(uint32_t mode) {
+    switch (mode) {
+        case kLGFanModeLow:    return "Low";
+        case kLGFanModeSilent: return "Silent";
+        case kLGFanModeNormal: return "Normal";
+        case kLGFanModeHigh:   return "High";
+        default:               return "Unknown";
     }
 }
 
@@ -416,11 +549,11 @@ static inline const char *lgFanModeDisplayZhEn(uint32_t mode) {
 
 static inline const char *lgFanModeTitleZh(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return "极静模式";
-        case kLGFanModeSilent: return "安静模式";
-        case kLGFanModeNormal: return "标准模式";
-        case kLGFanModeHigh:   return "高性能模式";
-        default:               return "未知模式";
+        case kLGFanModeLow:    return "极静";
+        case kLGFanModeSilent: return "安静";
+        case kLGFanModeNormal: return "标准";
+        case kLGFanModeHigh:   return "高性能";
+        default:               return "未知";
     }
 }
 
@@ -454,40 +587,141 @@ static inline uint32_t lgFanModeBarLevel(uint32_t mode) {
     }
 }
 
+// ============================================================================
+// Performance Mode Metadata (v0.3.0 RAPL PL1/PL2)
+// ============================================================================
+
+static inline const char *lgFanPerfModeKey(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return "eco";
+        case kLGFanPerfBalanced:    return "balanced";
+        case kLGFanPerfPerformance: return "performance";
+        default:                    return "unknown";
+    }
+}
+
+static inline const char *lgFanPerfModeShortZh(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return "节能";
+        case kLGFanPerfBalanced:    return "标准";
+        case kLGFanPerfPerformance: return "高性能";
+        default:                    return "未知";
+    }
+}
+
+static inline const char *lgFanPerfModeTitleZh(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return "节能模式";
+        case kLGFanPerfBalanced:    return "标准模式";
+        case kLGFanPerfPerformance: return "高性能模式";
+        default:                    return "未知模式";
+    }
+}
+
+static inline const char *lgFanPerfModeBadgeEn(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return "ECO";
+        case kLGFanPerfBalanced:    return "BALANCED";
+        case kLGFanPerfPerformance: return "PERFORMANCE";
+        default:                    return "UNKNOWN";
+    }
+}
+
+static inline const char *lgFanPerfModeDisplayZhEn(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return "节能 (Eco)";
+        case kLGFanPerfBalanced:    return "标准 (Balanced)";
+        case kLGFanPerfPerformance: return "高性能 (Performance)";
+        default:                    return "未知 (Unknown)";
+    }
+}
+
+static inline const char *lgFanPerfModeSubtitleZh(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return "低功耗省电 · 延长电池续航";
+        case kLGFanPerfBalanced:    return "均衡性能 · 日常能效平衡";
+        case kLGFanPerfPerformance: return "高功耗释放 · 满载持续输出";
+        default:                    return "性能状态同步中";
+    }
+}
+
+static inline uint32_t lgFanPerfModeBarLevel(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return 1u;
+        case kLGFanPerfBalanced:    return 2u;
+        case kLGFanPerfPerformance: return 3u;
+        default:                    return 0u;
+    }
+}
+
+static inline uint32_t lgFanSamplePl1WattsForPerf(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return 12u;
+        case kLGFanPerfBalanced:    return 28u;
+        case kLGFanPerfPerformance: return 38u;
+        default:                    return 28u;
+    }
+}
+
+static inline uint32_t lgFanSamplePl2WattsForPerf(uint32_t perfMode) {
+    switch (perfMode) {
+        case kLGFanPerfEco:         return 18u;
+        case kLGFanPerfBalanced:    return 45u;
+        case kLGFanPerfPerformance: return 56u;
+        default:                    return 45u;
+    }
+}
+
+// ============================================================================
+// Trigger & ChangeKind Metadata (v0.3.0: Fn+Q removed)
+// ============================================================================
+
+static inline const char *lgFanChangeKindKey(uint32_t changeKind) {
+    switch (changeKind) {
+        case kLGFanChangeCooling:     return "cooling";
+        case kLGFanChangePerformance: return "performance";
+        case kLGFanChangeRawFnF1:     return "raw_fn_f1";
+        default:                      return "unknown";
+    }
+}
+
 static inline const char *lgFanTriggerKey(uint32_t trigger) {
     switch (trigger) {
-        case kLGFanTriggerBoot:       return "boot";
-        case kLGFanTriggerWake:       return "wake";
-        case kLGFanTriggerHotkeyFnF1: return "fn_f1";
-        case kLGFanTriggerHotkeyFnQ:  return "fn_q";
-        case kLGFanTriggerCli:        return "cli";
-        default:                      return "other";
+        case kLGFanTriggerBoot:          return "boot";
+        case kLGFanTriggerWake:          return "wake";
+        case kLGFanTriggerHotkeyFnF1:    return "fn_f1";
+        case kLGFanTriggerHotkeyFnF9:    return "fn_f9";
+        case kLGFanTriggerHotkeyModFnF1: return "mod_fn_f1";
+        case kLGFanTriggerCli:           return "cli";
+        default:                         return "other";
     }
 }
 
 static inline const char *lgFanTriggerDisplayZhEn(uint32_t trigger) {
     switch (trigger) {
-        case kLGFanTriggerBoot:       return "开机默认 (Boot)";
-        case kLGFanTriggerWake:       return "唤醒恢复 (Wake)";
-        case kLGFanTriggerHotkeyFnF1: return "快捷键 (Fn+F1)";
-        case kLGFanTriggerHotkeyFnQ:  return "快捷键 (Fn+Q)";
-        case kLGFanTriggerCli:        return "命令行 (CLI)";
-        default:                      return "自动/其他 (AUTO)";
+        case kLGFanTriggerBoot:          return "开机默认 (Boot)";
+        case kLGFanTriggerWake:          return "唤醒恢复 (Wake)";
+        case kLGFanTriggerHotkeyFnF1:    return "快捷键 (Fn+F1)";
+        case kLGFanTriggerHotkeyFnF9:    return "快捷键 (Fn+F9)";
+        case kLGFanTriggerHotkeyModFnF1: return "快捷键 (修饰+Fn+F1)";
+        case kLGFanTriggerCli:           return "命令行 (CLI)";
+        default:                         return "自动/其他 (AUTO)";
     }
 }
 
 static inline const char *lgFanTriggerHudTag(uint32_t trigger) {
     switch (trigger) {
-        case kLGFanTriggerHotkeyFnF1: return "Fn+F1";
-        case kLGFanTriggerHotkeyFnQ:  return "Fn+Q";
-        case kLGFanTriggerCli:        return "CLI";
+        case kLGFanTriggerHotkeyFnF1:    return "Fn+F1";
+        case kLGFanTriggerHotkeyFnF9:    return "Fn+F9";
+        case kLGFanTriggerHotkeyModFnF1: return "⌥/⇧+Fn+F1";
+        case kLGFanTriggerCli:           return "CLI";
         case kLGFanTriggerBoot:
         case kLGFanTriggerWake:
-        default:                      return "AUTO";
+        default:                         return "AUTO";
     }
 }
 
-// Formats the fan telemetry segment for HUD/CLI:
+// Formats the fan telemetry segment for HUD/CLI (Option A):
 // - fanRpm > 0: displays live tachometer RPM ("风扇 <N> RPM")
 // - fanRpm == 0: displays "EC 温控" so models without an EC tachometer (e.g. 16Z90RS)
 //   do not show a misleading "0 RPM" while the fan is spinning under EC thermal control.
@@ -498,14 +732,26 @@ static inline std::string lgFanFormatHudFanSegment(uint32_t fanRpm) {
     return "EC 温控";
 }
 
-// Sample telemetry used only for `lgfan osd-test` when kext is not loaded
-static inline LGGramFanAsyncEvent lgFanSampleEventForMode(uint32_t mode, uint32_t trigger) {
+// Sample telemetry used only for `lgfan osd-test` / `lgfan-hud --preview` when kext is not loaded
+static inline LGGramFanAsyncEvent lgFanSampleEventForCooling(uint32_t coolMode,
+                                                             uint32_t perfMode,
+                                                             uint32_t trigger) {
     LGGramFanAsyncEvent ev{};
-    ev.mode = lgFanIsValidMode(mode) ? mode : kLGFanModeLow;
-    ev.dfanRaw = lgGramFanModeToDfanByte(ev.mode);
+    ev.coolingMode   = lgFanIsValidMode(coolMode) ? coolMode : kLGFanModeLow;
+    ev.perfMode      = lgFanIsValidPerfMode(perfMode) ? perfMode : kLGFanPerfBalanced;
+    ev.changeKind    = kLGFanChangeCooling;
+    ev.pl1Watts      = lgFanSamplePl1WattsForPerf(ev.perfMode);
+    ev.pl2Watts      = lgFanSamplePl2WattsForPerf(ev.perfMode);
+    ev.dfanRaw       = lgGramFanModeToDfanByte(ev.coolingMode);
+    ev.coolingMapPacked = lgGramPackCoolingMap(
+        (ev.perfMode == kLGFanPerfEco) ? ev.coolingMode : lgGramDefaultCoolingForPerf(kLGFanPerfEco),
+        (ev.perfMode == kLGFanPerfBalanced) ? ev.coolingMode : lgGramDefaultCoolingForPerf(kLGFanPerfBalanced),
+        (ev.perfMode == kLGFanPerfPerformance) ? ev.coolingMode : lgGramDefaultCoolingForPerf(kLGFanPerfPerformance),
+        0u) & 0xFFFFFFu;
     ev.triggerSource = trigger;
-    ev.changeSeq = 1u;
-    switch (ev.mode) {
+    ev.changeSeq     = 1u;
+
+    switch (ev.coolingMode) {
         case kLGFanModeLow:
             ev.fanRpm      = 0u;
             ev.cpuPkgTempC = 39;
@@ -513,19 +759,19 @@ static inline LGGramFanAsyncEvent lgFanSampleEventForMode(uint32_t mode, uint32_
             ev.ecTmp2C     = 30;
             break;
         case kLGFanModeSilent:
-            ev.fanRpm      = 1850u;
+            ev.fanRpm      = 0u;
             ev.cpuPkgTempC = 45;
             ev.ecTmp1C     = 35;
             ev.ecTmp2C     = 32;
             break;
         case kLGFanModeNormal:
-            ev.fanRpm      = 2700u;
+            ev.fanRpm      = 0u;
             ev.cpuPkgTempC = 54;
             ev.ecTmp1C     = 39;
             ev.ecTmp2C     = 35;
             break;
         case kLGFanModeHigh:
-            ev.fanRpm      = 4200u;
+            ev.fanRpm      = 0u;
             ev.cpuPkgTempC = 68;
             ev.ecTmp1C     = 43;
             ev.ecTmp2C     = 38;
@@ -540,33 +786,71 @@ static inline LGGramFanAsyncEvent lgFanSampleEventForMode(uint32_t mode, uint32_
     return ev;
 }
 
+static inline LGGramFanAsyncEvent lgFanSampleEventForPerf(uint32_t perfMode, uint32_t trigger) {
+    uint32_t validPerf = lgFanIsValidPerfMode(perfMode) ? perfMode : kLGFanPerfBalanced;
+    uint32_t coolMode  = lgGramDefaultCoolingForPerf(validPerf);
+    LGGramFanAsyncEvent ev = lgFanSampleEventForCooling(coolMode, validPerf, trigger);
+    ev.changeKind = kLGFanChangePerformance;
+    switch (validPerf) {
+        case kLGFanPerfEco:
+            ev.cpuPkgTempC = 38;
+            ev.ecTmp1C     = 31;
+            ev.ecTmp2C     = 29;
+            break;
+        case kLGFanPerfBalanced:
+            ev.cpuPkgTempC = 48;
+            ev.ecTmp1C     = 36;
+            ev.ecTmp2C     = 33;
+            break;
+        case kLGFanPerfPerformance:
+            ev.cpuPkgTempC = 66;
+            ev.ecTmp1C     = 42;
+            ev.ecTmp2C     = 38;
+            break;
+        default:
+            break;
+    }
+    return ev;
+}
+
+// ============================================================================
+// CLI Argument Parser (v0.3.0)
+// ============================================================================
+
 enum LGFanCliAction : uint32_t {
     kCliActionStatus    = 0,
-    kCliActionSet       = 1,
-    kCliActionCycle     = 2,
-    kCliActionWatch     = 3,
-    kCliActionOsdTest   = 4,
-    kCliActionDiag      = 5,
-    kCliActionEcDump    = 6,
-    kCliActionRpmSource = 7,
-    kCliActionHotkeyF1  = 8,
-    kCliActionHelp      = 9,
-    kCliActionVersion   = 10
+    kCliActionCoolSet   = 1,
+    kCliActionCoolCycle = 2,
+    kCliActionPerfSet   = 3,
+    kCliActionPerfCycle = 4,
+    kCliActionWatch     = 5,
+    kCliActionOsdTest   = 6,
+    kCliActionDiag      = 7,
+    kCliActionEcDump    = 8,
+    kCliActionRpmSource = 9,
+    kCliActionHotkeyF1  = 10,
+    kCliActionHelp      = 11,
+    kCliActionVersion   = 12
 };
 
 struct LGFanCliCommand {
-    LGFanCliAction action = kCliActionStatus;
-    uint32_t targetMode   = kLGFanModeLow;
-    bool hasExplicitMode  = false;
-    bool jsonOutput       = false;
-    bool noHud            = false;
-    bool ecDumpExt        = false;
-    double watchInterval  = 1.0;
-    uint32_t osdTrigger   = kLGFanTriggerCli;
-    uint32_t rpmSource    = kLGFanRpmSourceAuto;
-    uint32_t rpmOffset    = 0u;
-    bool hotkeyF1Write    = false;
-    uint32_t hotkeyF1Mode = kLGFanF1ModeAuto;
+    LGFanCliAction action   = kCliActionStatus;
+    uint32_t targetMode     = kLGFanModeLow;        // Cooling mode for CoolSet / OsdTest(cool)
+    uint32_t targetPerfMode = kLGFanPerfBalanced;   // Perf mode for PerfSet / OsdTest(perf)
+    uint32_t osdChangeKind  = kLGFanChangeCooling;  // Cooling or Performance for osd-test
+    bool hasExplicitMode    = false;
+    bool hasForPerfMode     = false;
+    uint32_t forPerfMode    = kLGFanPerfBalanced;   // `--for <perf>` target on `cool`
+    bool jsonOutput         = false;
+    bool noHud              = false;
+    bool ecDumpExt          = false;
+    double watchInterval    = 1.0;
+    uint32_t osdTrigger     = kLGFanTriggerCli;
+    bool hasExplicitTrigger = false;
+    uint32_t rpmSource      = kLGFanRpmSourceAuto;
+    uint32_t rpmOffset      = 0u;
+    bool hotkeyF1Write      = false;
+    uint32_t hotkeyF1Mode   = kLGFanF1ModeAuto;
 };
 
 static inline bool lgFanParseDoubleStrict(const char *s, double &outVal) {
@@ -580,6 +864,13 @@ static inline bool lgFanParseDoubleStrict(const char *s, double &outVal) {
     }
     outVal = v;
     return true;
+}
+
+static inline bool lgFanIsModeMutatingAction(LGFanCliAction action) {
+    return action == kCliActionCoolSet ||
+           action == kCliActionCoolCycle ||
+           action == kCliActionPerfSet ||
+           action == kCliActionPerfCycle;
 }
 
 static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
@@ -624,7 +915,7 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
     }
 
     std::string sub = lgFanLowerAscii(argv[idx++]);
-    uint32_t directMode = kLGFanModeUnknown;
+    uint32_t directCoolMode = kLGFanModeUnknown;
 
     if (sub == "help") {
         cmd.action = kCliActionHelp;
@@ -636,9 +927,39 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
     }
     if (sub == "status" || sub == "stat" || sub == "info") {
         cmd.action = kCliActionStatus;
+    } else if (sub == "perf" || sub == "performance") {
+        if (idx >= argc || !argv[idx] || argv[idx][0] == '-') {
+            errOut = "缺少性能模式参数 (Missing argument for 'perf'): 请指定 eco|balanced|performance|cycle";
+            return false;
+        }
+        std::string pArg = lgFanLowerAscii(argv[idx++]);
+        if (pArg == "cycle" || pArg == "next") {
+            cmd.action = kCliActionPerfCycle;
+        } else if (lgFanParsePerfMode(pArg.c_str(), cmd.targetPerfMode)) {
+            cmd.action = kCliActionPerfSet;
+            cmd.hasExplicitMode = true;
+        } else {
+            errOut = "无效性能模式 (Invalid performance mode, expected eco|balanced|performance|cycle): " + pArg;
+            return false;
+        }
+    } else if (sub == "cool" || sub == "cooling") {
+        if (idx >= argc || !argv[idx] || argv[idx][0] == '-') {
+            errOut = "缺少冷却模式参数 (Missing argument for 'cool'): 请指定 low|silent|normal|high|cycle";
+            return false;
+        }
+        std::string cArg = lgFanLowerAscii(argv[idx++]);
+        if (cArg == "cycle" || cArg == "next") {
+            cmd.action = kCliActionCoolCycle;
+        } else if (lgFanParseMode(cArg.c_str(), cmd.targetMode)) {
+            cmd.action = kCliActionCoolSet;
+            cmd.hasExplicitMode = true;
+        } else {
+            errOut = "无效冷却模式 (Invalid cooling mode, expected low|silent|normal|high|cycle): " + cArg;
+            return false;
+        }
     } else if (sub == "set") {
-        cmd.action = kCliActionSet;
-        if (idx >= argc) {
+        cmd.action = kCliActionCoolSet;
+        if (idx >= argc || !argv[idx] || argv[idx][0] == '-') {
             errOut = "缺少模式参数 (Missing mode for 'set'): 请指定 low|silent|normal|high (或 0|1|2|3)";
             return false;
         }
@@ -648,12 +969,13 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
         }
         cmd.hasExplicitMode = true;
         ++idx;
-    } else if (lgFanParseMode(sub.c_str(), directMode)) {
-        cmd.action = kCliActionSet;
-        cmd.targetMode = directMode;
+    } else if (lgFanParseMode(sub.c_str(), directCoolMode)) {
+        // Backward-compatible shortcuts: lgfan low|silent|normal|high|0|1|2|3|quiet|opt
+        cmd.action = kCliActionCoolSet;
+        cmd.targetMode = directCoolMode;
         cmd.hasExplicitMode = true;
     } else if (sub == "cycle" || sub == "next") {
-        cmd.action = kCliActionCycle;
+        cmd.action = kCliActionCoolCycle;
     } else if (sub == "watch") {
         cmd.action = kCliActionWatch;
         if (idx < argc && argv[idx] && argv[idx][0] != '-') {
@@ -667,13 +989,45 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
         }
     } else if (sub == "osd-test" || sub == "osd") {
         cmd.action = kCliActionOsdTest;
+        cmd.osdChangeKind = kLGFanChangeCooling;
         if (idx < argc && argv[idx] && argv[idx][0] != '-') {
-            if (!lgFanParseMode(argv[idx], cmd.targetMode)) {
+            std::string first = lgFanLowerAscii(argv[idx]);
+            if (first == "perf" || first == "performance") {
+                cmd.osdChangeKind = kLGFanChangePerformance;
+                ++idx;
+                if (idx < argc && argv[idx] && argv[idx][0] != '-') {
+                    if (!lgFanParsePerfMode(argv[idx], cmd.targetPerfMode)) {
+                        errOut = std::string("无效 OSD 性能测试模式 (Invalid osd-test perf mode): ") + argv[idx];
+                        return false;
+                    }
+                    cmd.hasExplicitMode = true;
+                    ++idx;
+                }
+            } else if (first == "cool" || first == "cooling") {
+                cmd.osdChangeKind = kLGFanChangeCooling;
+                ++idx;
+                if (idx < argc && argv[idx] && argv[idx][0] != '-') {
+                    if (!lgFanParseMode(argv[idx], cmd.targetMode)) {
+                        errOut = std::string("无效 OSD 冷却测试模式 (Invalid osd-test cool mode): ") + argv[idx];
+                        return false;
+                    }
+                    cmd.hasExplicitMode = true;
+                    ++idx;
+                }
+            } else if (lgFanParseMode(first.c_str(), cmd.targetMode)) {
+                // Backward-compatible `lgfan osd-test low|silent|normal|high`
+                cmd.osdChangeKind = kLGFanChangeCooling;
+                cmd.hasExplicitMode = true;
+                ++idx;
+            } else if (lgFanParsePerfMode(first.c_str(), cmd.targetPerfMode)) {
+                // Convenience `lgfan osd-test eco`
+                cmd.osdChangeKind = kLGFanChangePerformance;
+                cmd.hasExplicitMode = true;
+                ++idx;
+            } else {
                 errOut = std::string("无效 OSD 测试模式 (Invalid osd-test mode): ") + argv[idx];
                 return false;
             }
-            cmd.hasExplicitMode = true;
-            ++idx;
         }
     } else if (sub == "diag" || sub == "diagnostics") {
         cmd.action = kCliActionDiag;
@@ -703,7 +1057,6 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
             }
             ++idx;
         } else {
-            // Default bare `lgfan hotkey-f1` to status read
             cmd.hotkeyF1Write = false;
         }
     } else {
@@ -712,8 +1065,8 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
     }
 
     // Validate leading flags against resolved action
-    if (cmd.noHud && cmd.action != kCliActionSet && cmd.action != kCliActionCycle) {
-        errOut = "--no-hud 仅适用于 set / cycle / 模式切换命令";
+    if (cmd.noHud && !lgFanIsModeMutatingAction(cmd.action)) {
+        errOut = "--no-hud 仅适用于 perf / cool / set / cycle 模式切换命令";
         return false;
     }
     if (cmd.jsonOutput && cmd.action == kCliActionWatch) {
@@ -735,11 +1088,26 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
             }
             cmd.jsonOutput = true;
         } else if (arg == "--no-hud") {
-            if (cmd.action != kCliActionSet && cmd.action != kCliActionCycle) {
-                errOut = "--no-hud 仅适用于 set / cycle / 模式切换命令";
+            if (!lgFanIsModeMutatingAction(cmd.action)) {
+                errOut = "--no-hud 仅适用于 perf / cool / set / cycle 模式切换命令";
                 return false;
             }
             cmd.noHud = true;
+        } else if (arg == "--for") {
+            if (cmd.action != kCliActionCoolSet) {
+                errOut = "--for 仅适用于 'lgfan cool <mode> --for <eco|balanced|performance>'";
+                return false;
+            }
+            if (idx >= argc || !argv[idx] || argv[idx][0] == '-') {
+                errOut = "--for 需要性能模式参数 (eco|balanced|performance)";
+                return false;
+            }
+            if (!lgFanParsePerfMode(argv[idx], cmd.forPerfMode)) {
+                errOut = std::string("无效 --for 性能模式 (Invalid --for perf mode): ") + argv[idx];
+                return false;
+            }
+            cmd.hasForPerfMode = true;
+            ++idx;
         } else if (arg == "--ext") {
             if (cmd.action != kCliActionEcDump) {
                 errOut = "--ext 仅适用于 ec-dump 命令";
@@ -748,13 +1116,14 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
             cmd.ecDumpExt = true;
         } else if (arg == "--trigger" && cmd.action == kCliActionOsdTest) {
             if (idx >= argc) {
-                errOut = "--trigger 需要参数 (fn_f1|fn_q|cli|auto)";
+                errOut = "--trigger 需要参数 (fn_f1|fn_f9|mod_fn_f1|cli|auto)";
                 return false;
             }
             if (!lgFanParseTrigger(argv[idx], cmd.osdTrigger)) {
                 errOut = std::string("无效触发源 (Invalid trigger): ") + argv[idx];
                 return false;
             }
+            cmd.hasExplicitTrigger = true;
             ++idx;
         } else {
             errOut = "多余或未知参数 (Unexpected argument): " + arg;
