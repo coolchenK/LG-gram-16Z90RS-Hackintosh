@@ -1,0 +1,46 @@
+# Build rules for LG gram Style 16 user-space tools (`lgfan` CLI & `lgfan-hud` OSD daemon)
+# Usage: make -f tools/Makefile.tools [all|test|clean]
+
+TOOLS_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+ROOT_DIR  := $(abspath $(TOOLS_DIR)/..)
+BUILD_DIR ?= $(ROOT_DIR)/build
+
+ifeq ($(origin CXX), default)
+CXX       := clang++
+endif
+COMMON_INC := -I$(ROOT_DIR)/common -I$(TOOLS_DIR)
+
+CLI_FLAGS := -std=gnu++17 -O2 -Wall -Wextra -Werror $(COMMON_INC)
+HUD_FLAGS := -std=gnu++17 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror $(COMMON_INC)
+SAN_FLAGS := -std=gnu++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -Wall -Wextra -Werror $(COMMON_INC)
+
+CLI_LIBS  := -framework IOKit -framework CoreFoundation
+HUD_LIBS  := -framework Cocoa -framework QuartzCore -framework Carbon -framework IOKit -framework CoreFoundation
+
+CLI_BIN   := $(BUILD_DIR)/lgfan
+HUD_BIN   := $(BUILD_DIR)/lgfan-hud
+TEST_BIN  := $(BUILD_DIR)/test_lgfan_tools
+
+HEADERS   := $(ROOT_DIR)/common/LGGramFanShared.hpp $(TOOLS_DIR)/lgfan_common.hpp
+
+.PHONY: all test clean
+
+all: $(CLI_BIN) $(HUD_BIN)
+
+$(BUILD_DIR):
+	mkdir -p "$(BUILD_DIR)"
+
+$(CLI_BIN): $(TOOLS_DIR)/lgfan.cpp $(HEADERS) | $(BUILD_DIR)
+	$(CXX) $(CLI_FLAGS) "$(TOOLS_DIR)/lgfan.cpp" $(CLI_LIBS) -o "$@"
+
+$(HUD_BIN): $(TOOLS_DIR)/lgfan_hud.mm $(HEADERS) | $(BUILD_DIR)
+	$(CXX) $(HUD_FLAGS) "$(TOOLS_DIR)/lgfan_hud.mm" $(HUD_LIBS) -o "$@"
+
+$(TEST_BIN): $(TOOLS_DIR)/test_lgfan_tools.cpp $(HEADERS) | $(BUILD_DIR)
+	$(CXX) $(SAN_FLAGS) "$(TOOLS_DIR)/test_lgfan_tools.cpp" -o "$@"
+
+test: $(TEST_BIN)
+	"$(TEST_BIN)"
+
+clean:
+	rm -f "$(CLI_BIN)" "$(HUD_BIN)" "$(TEST_BIN)"
