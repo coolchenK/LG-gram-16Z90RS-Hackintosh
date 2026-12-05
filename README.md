@@ -1,10 +1,8 @@
 # LG gram Style 16 (16Z90RS) 黑苹果 · macOS Sequoia 15.8.2 · OpenCore 1.0.8
 
-> English summary at the end.
+LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz OLED）运行 macOS Sequoia 15.8.2 的完整 EFI、补丁源码、ACPI 源码和安装后工具。
 
-LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 OLED）运行 macOS Sequoia 15.8.2 的完整 EFI、补丁源码和安装后工具。
-
-核显加速、120 Hz OLED、内屏 HDR（EDR）、亮度、扬声器、触控板、Wi-Fi、蓝牙都已可用；**整机睡眠和休眠不可用**（固件只支持现代待机），已配置为"合盖只关屏、系统不睡眠"。
+核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
 
 **本仓库的 EFI 已去除个人信息**：`PlatformInfo > Generic` 里的序列号、MLB、SystemUUID、ROM 都是占位值，使用前必须生成自己的（见[第 4 步](#4-生成-smbios)）。
 
@@ -29,12 +27,13 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 OLED）�
 | 部件 | 型号 |
 |---|---|
 | 机型 | LG gram Style 16（16Z90RS），2023 |
-| CPU | Intel Core i5-1340P（Raptor Lake-P，4P + 8E，16 线程） |
+| CPU | Intel Core i5-1340P（Raptor Lake-P，4P+HT + 8E，16 线程） |
 | 核显 | Intel Iris Xe（`8086:A7A0`，rev 04，80 EU） |
-| 屏幕 | 16" OLED 3200×2000 120 Hz（Samsung ATNA60BX02，eDP，VESA DPCD AUX 背光） |
+| 屏幕 | 16" OLED 3200×2000 120 Hz（Samsung ATNA60BX02-0，eDP，VESA DPCD AUX 背光） |
 | 内存 | 16 GB LPDDR5-6400（板载） |
 | 硬盘 | SK hynix PC801 512 GB NVMe（`1C5C:1959`） |
 | 无线 | Intel AX211（Wi-Fi `8086:51F1`，蓝牙 `8087:0033`） |
+| 读卡器 | Realtek RTS522A PCIe Card Reader（`10EC:522A`） |
 | 声卡 | Realtek ALC298（`1854:0492`）+ 4 颗智能功放 |
 | 触控板 | TOPS0102（`35CC:0103`），I2C HID，挂在 I2C0（`8086:51E8`） |
 | 键盘 | PS/2 |
@@ -50,30 +49,28 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 OLED）�
 
 | 硬件 | 状态 | 说明 |
 |---|---|---|
-| CPU 电源管理 | ✅ | 16 线程，XCPM；"关于本机"显示 i5-1340P（RestrictEvents） |
-| 核显加速 | ✅ | Metal 2 / OpenGL，WhateverXe + 本仓库补丁 + WhateverXe Graphics 0.4.1 |
-| 内屏 120 Hz HiDPI | ✅ | 3200×2000，24 位色，无色带 |
-| 内屏亮度 | ✅ | DPCD AUX 背光（11 位）；Fn 亮度键可用；自动关屏再唤醒后仍可调（见“本仓库的修复补丁”） |
-| HEVC Main / Main10 硬解 | ✅ | VideoToolbox 强制硬解测试：720p、24 fps，各 96/96 帧，零解码错误；不代表所有直播/转换路径稳定 |
-| 内屏 HDR | ✅ | 通过修正 CoreDisplay 的 CPU 代数判断开放内屏 EDR：potential EDR 2.0；QuickTime 播放 PQ/BT.2020 10-bit HEVC 实测 current EDR 2.0。系统设置中没有内屏 HDR 开关是正常的（Apple 只为外接 HDR10 显示器提供该开关），内屏 HDR 走 EDR 路径 |
-| 自动关屏 / 锁屏后点亮 | ✅ | 需要 `-nodisplaysleepDC6 -nopsr`，否则点亮后整机冻结（见[补丁说明](#3-关屏再点亮整机冻结)） |
-| 合盖 | ✅ | 只关屏，系统继续运行（`pmset disablesleep 1`） |
-| 整机睡眠（S3） | ❌ | 固件按现代待机（S0ix）设计，S3 唤醒会冷启动，已禁用 |
-| 休眠（写入硬盘） | ❌ | 试过 HibernationFixup，镜像写不进去，已放弃（见[已知问题](#已知问题)） |
+| CPU 拓扑与电源管理 | ✅ | 16 线程，XCPM；`CpuTopologyRebuild` 2.0.2 + `CPUFriend` (`EPP=0x20`, `perf-bias=0x03`)；Ice Lake-U CPUID 伪装解锁 C7–C10；"关于本机"显示 i5-1340P（RestrictEvents） |
+| 核显加速 | ✅ | Metal 2 / OpenGL，WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5 + AMFIAnchor 0.1.2；已修 CCS0 ForceWake 下溢、ForceWake 租约、自适应 RPS |
+| 内屏 120 Hz HiDPI | ✅ | 3200×2000 @ 120.00 Hz（`pixelClock=809.55 MHz`），无色带 |
+| 内屏亮度 | ✅ | DPCD AUX 背光；Fn 亮度键可用；S0ix 睡眠/关屏唤醒后仍可正常读写 |
+| HEVC Main / Main10 硬解 | ✅ | VideoToolbox 强制硬解测试（含 S0ix 睡眠唤醒后）：Main 8-bit 与 Main10 10-bit 均通过硬件解码 |
+| 内屏 HDR（EDR） | ✅ | 修正 CoreDisplay 代数判断，potential / live QuickTime PQ 10-bit HEVC EDR 均为 2.0（内屏 HDR 走 EDR 路径，系统设置无外接 HDR10 开关属正常） |
+| **真 S0ix 现代待机睡眠** | ✅ | `Deep Idle` 实测 **CC7 99%、PC10 99%、S0i3.0 97.7%**，睡眠期间电源灯熄灭，唤醒零花屏，GPU 四引擎与外设全部恢复 |
+| **物理合盖 / 开盖唤醒** | ✅ | `SSDT-LID-PRW0`（仅 Darwin 生效）通过 EC GPE `0x6E` 唤醒并解除 `_Q6C` 2 Hz 热阈值 SCI 风暴 |
+| 传统 S3 睡眠 / 休眠 | ❌ | 固件仅支持现代待机（S0ix），已由真 S0ix 睡眠替代；休眠镜像写入仍不可用 |
 | 键盘 | ✅ | VoodooPS2；Fn 亮度键、声音键可用 |
 | 触控板 | ✅ | 多指手势；轮询模式；本仓库补丁修复"开机后不响应" |
-| 扬声器 | ✅ | 需安装 `lggram-audiod`（初始化 4 颗功放、打开 0x17 引脚） |
+| 扬声器 | ✅ | 需安装 `lggram-audiod`（初始化 4 颗功放、打开 0x17 引脚，唤醒后自动重新初始化） |
 | 耳机孔 | ✅ | 正常 |
 | 内置麦克风 | ❌ | Intel SST 数字麦克风（PCH DMIC），macOS 不支持 |
-| Wi-Fi（2.4G/5G） | ✅ | AirportItlwm（Sequoia alpha）；偶尔开机不自动连接，`wifikick` 会自动重连 |
+| Wi-Fi（2.4G/5G） | ✅ | AirportItlwm（Sequoia alpha）；睡眠唤醒后正常恢复，`wifikick` 兜底开机重连 |
 | Wi-Fi 7 MLO / 仅 WPA3 网络 | ❌ | AirportItlwm 不支持 WPA3 |
 | 蓝牙 | ✅ | lshbluesky 分支 IntelBluetoothFirmware 2.5.3 + 本仓库补丁 |
 | NVMe 硬盘 | ✅ | NVMeFix |
 | 电池 | ✅ | ECEnabler + SMCBatteryManager |
+| 摄像头 / USB | ✅ | 可用 |
+| Type-C / HDMI 外接显示 | ⚠️ | 外接显示与热拔出未完成稳定性验证（实测经 Type-C 扩展坞拔出外接显示器时可能触发 `IOAccelDisplayPipeTransaction` 超时与 WindowServer 看门狗重启） |
 | 自动亮度 / 环境光传感器 | ❔ | macOS 尚无可用的环境光数据路径 |
-| 摄像头 | ✅ | |
-| USB | ✅ | 没做 USB 端口映射，但实测可用 |
-| HDMI / USB-C 视频输出 | ❔ | 未测试 |
 
 ## 安装步骤
 
@@ -128,7 +125,7 @@ mountvol S: /D
 
 ### 6. 安装后
 
-1. **核显加速**：安装 [WhateverXe Graphics 0.4.1](https://github.com/b00t0x/WhateverXe-Graphics/releases) 的 pkg，重启。EFI 里已经带了它要求的 AMFIPass 1.4.1 Mod 和 SIP 设置。
+1. **核显加速**：安装 [WhateverXe Graphics 0.4.5](https://github.com/b00t0x/WhateverXe-Graphics/releases/tag/v0.4.5) 的标准 pkg，重启。EFI 里已自带它要求的 `AMFIAnchor.kext` 0.1.2 与 `AMFIAnchorInjector.kext`（仅在信任 WhateverXe-Graphics 签名 CA 的前提下使用该注入器）以及 SIP 设置。不要将 0.8.4 与旧版 Graphics 0.4.1 混用。
 2. **辅助工具**（需要 Xcode Command Line Tools，`xcode-select --install`）：
 
    ```bash
@@ -140,11 +137,12 @@ mountvol S: /D
    - `wifikick`：开机 60 秒内没拿到 IP，就自动重开一次 Wi-Fi；
    - `vi2ckick`：触控板诊断和手动修复。
 
-3. **关闭睡眠**（S3 和休眠都用不了，不关的话合盖或闲置就会冷启动）：
+3. **配置 S0ix 现代待机睡眠**（启用正常睡眠，关闭休眠、Power Nap、网络唤醒等干扰项）：
 
    ```bash
-   sudo pmset -a sleep 0 hibernatemode 0 standby 0 autopoweroff 0 powernap 0 proximitywake 0
-   sudo pmset -a disablesleep 1
+   sudo pmset -a disablesleep 0 hibernatemode 0 standby 0 powernap 0 proximitywake 0 tcpkeepalive 0 lidwake 1
+   sudo pmset -c womp 0 networkoversleep 0 displaysleep 10 sleep 30
+   sudo pmset -b displaysleep 5 sleep 10
    sudo rm -f /var/vm/sleepimage
    ```
 
@@ -168,10 +166,17 @@ macOS 下挂载 LG 恢复分区：`sudo mount -t msdos /dev/disk0s9 /tmp/lgefi`�
 
 | 参数 | 作用 |
 |---|---|
-| `-allow3d -disablegfxfirmware` | WhateverXe 必需 |
+| `-allow3d -disablegfxfirmware` | WhateverXe 必需（启用主机调度器 5 与 3D 加速） |
 | `-igfxdvmt` | 配合 `framebuffer-stolenmem`，修正 BIOS 固定的 60 MB DVMT |
-| `-wex-auxbl` | 本仓库 WEX 补丁：接管 VESA DPCD AUX 背光的 eDP 内屏 |
-| `-nodisplaysleepDC6 -nopsr` | 苹果 TGL 显卡驱动自带开关：关屏时不进 DC6、关闭面板自刷新，修复关屏再点亮后整机冻结 |
+| `-nodisplaysleepDC6 -nopsr` | 苹果 TGL 驱动开关：关屏时不进 DC6、关闭 PSR |
+| `-wex-lg-timing -wex-lg-refresh` | 内屏时序预填与 3200×2000 @ 120 Hz 刷新率支持 |
+| `-wex-hdrleaf2 -wex-hdradapt` | CoreDisplay CPU 代数修正，开放内屏 EDR 2.0 |
+| `-wex-ccs-fix -wex-ccs-reset` | Gen12/RPL CCS0/渲染异常与复位保护 |
+| `-wex-fw-lease -wex-adaptive-rps -wex-wm-fast` | Render ForceWake 4 ms 延迟释放租约、自适应 GT 调频、Display 13 水印快速路径 |
+| `-wex-aux-retry -wex-panel-wake -wex-panel-power-retry` | Display 13 睡眠唤醒面板上电与 DPCD AUX 重试，修复唤醒黑屏 |
+| `-wex-d13-sleep-wells` | 睡眠时释放 Display 13 电源域与 DBUF 并允许 DC9，唤醒时清 DC9 并恢复 AON/Combo PHY/PW1 寄存器 |
+| `acpi=0x01000000` | AppleACPIPlatform 启用 S0ix 深度空闲路径所需标志 |
+| `-s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixwifipm -s0ixrefclk -s0ixrtsxpm` | S0ixStandby：未绑驱动 PCI 设备进 D3hot、HDA 时钟门控、Wi-Fi 进 D3、停 PCH refclk、Realtek RTS522A 芯片级断电（解锁 S0i3.0） |
 | `revcpu=1` | RestrictEvents：显示真实 CPU 名称（配合 NVRAM `revcpuname`） |
 | `alcverbs=1` | AppleALC：开放 verb 接口，`lggram-audiod` 需要 |
 | `-btlfxallowanyaddr` | BlueToolFixup：允许任意蓝牙地址 |
@@ -182,18 +187,21 @@ macOS 下挂载 LG 恢复分区：`sudo mount -t msdos /dev/disk0s9 /tmp/lgefi`�
 | Kext | 版本 | 来源 | 说明 |
 |---|---|---|---|
 | Lilu | 1.7.2 | acidanthera | |
+| AMFIAnchor / AMFIAnchorInjector | 0.1.2 / 1.0.0 | [b00t0x/AMFIAnchor](https://github.com/b00t0x/AMFIAnchor) | WhateverXe Graphics 0.4.5+ 信任锚 |
 | VirtualSMC / SMCBatteryManager / SMCProcessor | 1.3.8 | acidanthera | |
-| WhateverXe | 0.8.0 + 本地补丁 | [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | 用 `patches/WhateverXe-0.8.0-lg-gram-rplp-edp.patch` 自行编译 |
-| AMFIPass | 1.4.1 Mod | [WhateverXe-Graphics extras](https://github.com/b00t0x/WhateverXe-Graphics) | WhateverXe Graphics 要求，不能换成上游版 |
+| WhateverXe | 0.8.4 + 本地补丁 | [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | 由 `patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch` 编译 |
+| S0ixStandby | 0.6.19 + 本地补丁 | [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | 由 `patches/S0ixStandby-0.6.19-rts522a-pm.patch` 编译，新增 `-s0ixrtsxpm` |
+| CpuTopologyRebuild | 2.0.2 | [b00t0x/CpuTopologyRebuild](https://github.com/b00t0x/CpuTopologyRebuild) | 12/13 代大小核 SMT 拓扑修复 |
+| CPUFriend / CPUFriendDataProvider | 1.3.0 / 1.0.1 | acidanthera | MacBookPro16,2 电源向量（`EPP=0x20`, `perf-bias=0x03`） |
 | AppleALC | 1.9.8 | acidanthera | layout-id 3 |
 | RestrictEvents | 1.1.6 | acidanthera | CPU 名称 |
 | ECEnabler | 1.0.6 | 1Revenger1 | 电池信息 |
 | NVMeFix | 1.1.3 | acidanthera | |
 | VoodooPS2Controller | 2.3.7 | acidanthera | 只启用键盘 |
-| VoodooI2C | 2.9.1（CI，提交 `6be653a`） | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) | 正式版 2.9.1 不认 Raptor Lake 的 I2C 控制器 `51E8` |
+| VoodooI2C | 2.9.1（CI `6be653a`） | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) | 支持 Raptor Lake I2C `51E8` |
 | VoodooI2CHID | 同上 + 本地补丁 | 同上 | `patches/VoodooI2CHID-lg-gram-ptp-fix.patch` |
-| AirportItlwm | 2.4.0 alpha（`AirportItlwm-Sequoia-v2.4.0-RELEASE-alpha-7204c69`） | OpenIntelWireless itlwm 的 Sequoia 构建 | |
-| IntelBluetoothFirmware | 2.5.3 | [lshbluesky/IntelBluetoothFirmware](https://github.com/lshbluesky/IntelBluetoothFirmware) | 上游 2.4.0 在 Sequoia 上 HCI 初始化失败 |
+| AirportItlwm | 2.4.0 alpha | OpenIntelWireless / laobamac Sequoia 构建 | |
+| IntelBluetoothFirmware | 2.5.3 | [lshbluesky/IntelBluetoothFirmware](https://github.com/lshbluesky/IntelBluetoothFirmware) | |
 | IntelBTPatcher | 2.5.3 + 本地补丁 | 同上 | `patches/IntelBTPatcher-2.5.3-intel-only-filter.patch` |
 | BlueToolFixup | 2.7.2 | acidanthera/BrcmPatchRAM | |
 | BrightnessKeys | 1.0.3 | acidanthera | |
@@ -203,71 +211,56 @@ macOS 下挂载 LG 恢复分区：`sudo mount -t msdos /dev/disk0s9 /tmp/lgefi`�
 | 文件 | 作用 |
 |---|---|
 | `SSDT-PLUG-ALT` | CPU 以 `Device` 声明时的 XCPM 兼容表（Dortania） |
-| `SSDT-EC-USBX-RTC` | 假 EC 设备（真 EC 名为 LGEC）、USBX 供电属性，并启用传统 RTC（关掉 AWAC） |
+| `SSDT-EC-USBX-RTC` | 假 EC 设备（真 EC 名为 `LGEC`）、USBX 供电属性，并启用传统 RTC（关掉 AWAC） |
 | `SSDT-XOSI` + 补丁 `_OSI → XOSI` | 让 DSDT 认为系统是 Windows 2015+，触控板 `TPD0._CRS` 才会提供 I2C 资源 |
-| `SSDT-I2C0-PS3` + 补丁 `_PS3 → XPS3` | 原 `_PS3` 会把 I2C0 放进 D3 并清零 BAR0，`_PS0` 却是空的，导致触控板时好时坏 |
+| `SSDT-I2C0-PS3` + 补丁 `_PS3 → XPS3` | 避免 `_PS3` 清零 I2C0 BAR0 导致触控板失灵 |
 | `SSDT-PNLF` | 背光设备，给 AppleBacklight 用 |
-| `SSDT-BRTN` + 补丁 `BRTN → XBTN` | Fn 亮度键：原 `BRTN` 的 DIDX 检查在这台机器上不成立，改为直接通知 `DD1F` |
+| `SSDT-BRTN` + 补丁 `BRTN → XBTN` | Fn 亮度键通知 `DD1F` |
+| `SSDT-LPS0` | 仅在 `_OSI("Darwin")` 下返回 `\_SB.LPS0 = 1`，让 AppleACPIPlatform 走原生 S0ix Deep Idle 而不是降级到 S3 |
+| `SSDT-LID-PRW0` + 补丁 `_Q6C → XQ6C` + 补丁 `DPOF → XDPO` | 仅在 Darwin 下为 `LID0` 声明 `PRW0 = {0x6E, 0x03}` 开启物理开盖唤醒；解除未装 Windows DPTF 驱动时 2 Hz EC `_Q6C` SCI 风暴（637–845/s → 0/s）；屏蔽 `PEPD._DSM` fn5 对 IOMR `DPOF` 的误锁存 |
 
-源码在 `ACPI-src/`，编译后的 `.aml` 在 `EFI/OC/ACPI/`。
+源码全部在 `ACPI-src/`，编译后的 `.aml` 在 `EFI/OC/ACPI/`。
 
 ### 其他关键配置
 
-- **CPU 伪装**：`Kernel > Emulate`，`Cpuid1Data = 55060A00 00008000 …`，`Cpuid1Mask = FFFFFFFF 0000FF00 …`；`ProvideCurrentCpuInfo = true`。大小核混合的 i5-1340P 不这样设置，会卡在 `EXITBS:START`。
-- **处理器类型**：`ProcessorType = 0x0F01`，8 核以上 RestrictEvents 才会显示自定义 CPU 名。
-- **核显**：`framebuffer-patch-enable`、`framebuffer-stolenmem = 0000C003`；`AAPL00,override-no-connect` 使用通过 DDC 读取并校验的原厂完整 EDID（256 字节），保留 DisplayID 2.0 中的 PQ、BT.2020 和 HDR 静态元数据。此前 128 字节覆盖值隐藏了扩展块。恢复元数据后显示与 HEVC 硬解正常，但 macOS HDR 模式仍未开放。
+- **CPU 伪装**：`Kernel > Emulate`，`Cpuid1Data = E5060700 00008000 00000000 00000000`（Ice Lake-U `0x706E5`，保留 `EBX[23:16]=0x80` 以维持 16 逻辑核），`Cpuid1Mask = FFFFFFFF 0000FF00 00000000 00000000`；`ProvideCurrentCpuInfo = true`。此前使用 Comet Lake-S CPUID 时，XNU XCPM C-state 表会禁用 C7–C10 将 Deep Idle 锁死在 PC6；改用 Ice Lake-U CPUID 后解锁 C7–C10（实测 `CC7 99%`, `PC10 99%`）。
+- **处理器类型**：`ProcessorType = 0x0F01`。
+- **核显**：`framebuffer-patch-enable`、`framebuffer-stolenmem = 0000C003`；`AAPL00,override-no-connect` 为 256 字节 120 Hz EDID，保留原厂 DisplayID 2.0 3200×2000 @ 120 Hz 时序与 HDR 静态元数据。
 - **声卡**：`layout-id = 3`。
-- **蓝牙**：NVRAM 里的 `bluetoothExternalDongleFailed = 00` 和 `bluetoothInternalControllerInfo` 全 0，同时写在 `Add` 和 `Delete` 里。
 
 ## 本仓库的修复补丁
 
-### 1. WhateverXe：Raptor Lake-P eDP 内屏（`patches/WhateverXe-*.patch`）
+### 1. WhateverXe 0.8.4 综合修复（`patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch`）
 
-上游 WEX 0.8.0 的 Raptor Lake-P eDP 路径作者还没在真机上测过。在这台机器上要改的地方：
+基于上游 [WhateverXe 0.8.4](https://github.com/b00t0x/WhateverXe/releases/tag/0.8.4)（`493972064866030d9442919ee3947c32a23d59a4`），包含以下已实机验证修复：
 
-1. **背光类型**：`nativePPS0()` 只接受 PWM 背光的内屏。这块 OLED 在 VBT 里登记的是 VESA AUX（类型 5），面板因此没被接管。加 `-wex-auxbl` 后允许接管。
-2. **开机交接**：eDP 开机交接前要先对面板端口执行 `setPortMode(1)`。
-3. **像素时钟**：苹果驱动的 `adjustPixelClock` 在这条路径上返回的是指针，导致行时间为 0、黑屏。改成从 `PIPE_WM_LINETIME` 寄存器和 LINK_M/N 推算。
-4. **时钟预算**：`Display13WM::clockFits` 按每时钟 2 像素计算预算（120 Hz 需要约 809.5 MHz 像素时钟，CDCLK 只有 652.8 MHz）。
-5. **刷新率保护**：`SetupTimings` 在苹果驱动里拿到的是未初始化的时序，会除以 0，加了兜底。
-6. **时序补全**：`setupDisplayTiming` 在 AGDC 回调失败时不写输出，补成先复制输入、再用实际寄存器的值覆盖。顺带修好了色带问题。
-7. **背光写入**：通过 `AppleIntelPort::writeAUX` 写 DPCD `0x722/0x723`。面板在自动关屏（DPMS/doze）时会复位 DPCD 的亮度模式与使能位：原先只在首次调用时读取并缓存，唤醒后亮度写入会被面板接受但不生效。现在每次调亮度前都会重新读取 `0x720/0x721` 并恢复 AUX 模式/使能，再写亮度值（`patches/WhateverXe-0.8.0-aux-backlight-repaint.patch`）。
-8. **内屏 HDR（EDR）**：CoreDisplay 用 `machdep.cpu.leaf7_features` 里的 `SGX` 子串判断 CPU 是否 Skylake 及以后；Raptor Lake-P 没有 SGX，于是被误判为老平台，EDR 上限被压到 1.0。补丁在精确限定 WindowServer 的那次 CoreDisplay 查询后，把返回串里的 `AVX2` 改为等长 `SGX `，使内屏 EDR 上限恢复到 2.0（`patches/WhateverXe-0.8.0-hdr-core-generation.patch`，需要 `-wex-hdrleaf2 -wex-hdradapt`）。只在匹配的内核版本/UUID、硬件和 CoreDisplay 调用点上生效，普通 CPU 查询保持不变。
+1. **内屏 120 Hz 与 HDR（EDR 2.0）**：eDP 面板时序预填（`-wex-lg-timing`）、120 Hz 刷新率支持（`-wex-lg-refresh`）、CoreDisplay 代数修正（`-wex-hdrleaf2 -wex-hdradapt`）。
+2. **GPU 稳定性与高负载性能**：
+   - 修复 `IntelAccelerator::gatherKeyRingData(CCS0)` 漏加 `SafeForceWake(true, 4)` 却落入 `SafeForceWake(false, 4)` 的引用计数下溢 bug，避免任意 GPU reset 后永久锁死 ForceWake（0% RC6）。
+   - `-wex-fw-lease`（4 ms 延迟释放 Render ForceWake 租约）、`-wex-adaptive-rps`（基于 RC6 驻留与提交频率的自适应调频）、`-wex-wm-fast`（120 Hz 翻页水印快路径）。
+3. **S0ix GPU 唤醒不崩溃（`kern_tgl_csb_wake.hpp`）**：延迟 `wrapTGLCSBWake` 中的 CSB MMIO 初始化至唤醒后首次提交，并使用 `pointerResetWriteAll(11) = 0xFF0FBB0B` 清除 S0ix 残留的 bits 15:12，消除唤醒后 CSB 指针错位导致的内核 panic。
+4. **S0ix 显示电源域关闭与 DC9 恢复（`kern_display13_sleep_wells.hpp`，`-wex-d13-sleep-wells`）**：睡眠前记录 AON/Combo PHY/PW1 寄存器并允许关闭 `PWR_WELL_CTL1/2`、`DBUF` 并进入 DC9；唤醒时清除 `DC_STATE_EN[3]`（DC9）、等待 PG0 fuse 就绪并恢复失电寄存器。
+5. **唤醒瞬间 64 px 竖条花屏根因修复（`Display13DBUF::upgradePlanarPrimaryRaw`）**：DC9 唤醒后，苹果 TGL 驱动的 `setupPlanarSurfaceDBUF` 会向 `PLANE_BUF_CFG_1_A (0x7027C)` 写入单 Slice 的 `0x03FF0028`，导致 `Display13DBUF::retire()` 关闭 `DBUF_CTL_S1 (0x44FE8)`，在 3200×2000 @ 120 Hz 下形成 64 像素周期纯白竖条。在 `wrapAlderLakeNPlanarDBUFWrite` 中对 Pipe A 纯 RGB 主平面自动升级为 Display 13 双 Slice `0x07FF0028`（2008 块）并同步更新 `plane+0x10C`，实测 30fps 逐帧拍摄首帧起零花屏。
+6. **唤醒面板上电与 AUX 重试（`kern_display13_panel_wake.hpp`，`-wex-panel-wake -wex-panel-power-retry -wex-aux-retry`）**：修复睡眠唤醒后的黑屏 / `kIOReturnNotReady`。
 
-编译方法：`git clone https://github.com/b00t0x/WhateverXe` → `git checkout 0.8.0`（`db438fdf4d5fe903f5dfbc65537ed3884e2ea980`）→ `git apply patches/WhateverXe-0.8.0-lg-gram-rplp-edp.patch` → `git apply patches/WhateverXe-0.8.0-aux-backlight-repaint.patch` → `git apply patches/WhateverXe-0.8.0-hdr-core-generation.patch`（按顺序应用；第二个修复关屏唤醒后的 AUX 背光，第三个开放内屏 EDR）→ 按上游文档准备 MacKernelSDK 与 Lilu 1.7.2 开发头文件 → `python3 tools/build.py --release`。请将补丁路径替换为本仓库中的实际位置。配套安装 WhateverXe Graphics 0.4.1，并在 `boot-args` 中保留 `-wex-auxbl -wex-hdrleaf2 -wex-hdradapt`。
+编译方法：
+```bash
+git clone https://github.com/b00t0x/WhateverXe.git
+cd WhateverXe && git checkout 493972064866030d9442919ee3947c32a23d59a4
+git apply /path/to/patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch
+# 按上游文档放置 Lilu.kext 与 MacKernelSDK 后执行：
+python3 tools/build.py --release
+```
 
-运行上游 CPU 测试前，再应用 `patches/WhateverXe-0.8.0-lg-tests.patch` 和 `patches/WhateverXe-0.8.0-aux-backlight-tests.patch`（只适配测试夹具，不改运行时代码），然后执行 `python3 tools/test.py`。当前 0.8.0 + LG 补丁组合在 macOS 上通过 **209/209** 项检查，覆盖新增 AUX 背光、内屏 HDR 查询和时序回退逻辑。实机 HEVC/HDR 查询方法见 [诊断工具说明](tools/diagnostics/README.md)。
+### 2. S0ixStandby：Realtek RTS522A 读卡器芯片级断电（`patches/S0ixStandby-0.6.19-rts522a-pm.patch`）
 
-AUX 背光补丁的实机验证：同一台机器在 15 分钟自动关屏并唤醒后，修复前亮度调节失效，修复后亮度调节正常；两次 HEVC Main/Main10 强制硬解均为 96/96 帧、零错误。
+基于上游 [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) 0.6.19（`c951df4`）。LG gram 16Z90RS 上未绑驱动的 Realtek RTS522A 读卡器（`10EC:522A`，位于根端口 `00:1c.0` / PMC `SPA`）即使被置于 D3hot 仍会阻止 PMC 进入 S0i3.0（`PC10=99%` 但 `SLP_S0=0`）。新增 opt-in 参数 `-s0ixrtsxpm`，按 Linux `rts522a_force_power_down` 流程在进 D3hot 前执行芯片级时钟门控与下电（`CLK_PM_EN`、`PETXCFG`、`D3_DELINK_MODE_EN`、`PME_FORCE_CTL`、`FPDCTL ALL_POWER_DOWN`），使真 S0i3.0 驻留率从 0% 提升至 **97.7%**。
 
-内屏 HDR 补丁的实机验证：修复前 `NSScreen.maximumPotentialExtendedDynamicRangeColorComponentValue` 一直为 1.0；修复后为 2.0，用 QuickTime 播放 PQ/BT.2020、10-bit HEVC 测试片段时实时 `maximumExtendedDynamicRangeColorComponentValue` 达到 2.0。系统设置中没有内屏 HDR 开关属于正常现象（该开关只面向外接 HDR10 显示器）。普通 `sysctl machdep.cpu.leaf7_features` 仍显示 AVX2、不含 SGX，未做全局 CPU 特性伪造。
+### 3. VoodooI2CHID / IntelBTPatcher / 扬声器服务
 
-### 2. 触控板开机后不响应（`patches/VoodooI2CHID-*.patch`）
-
-VoodooI2C 把触控板切到精确触控板模式后，这块 TOPS0102 还需要打开 **Selective Reporting（报告 5：触摸面开关 + 按键开关）** 才会上报触摸数据，VoodooI2C 从来不写这一项。补丁做了这几件事：
-
-- 开机后第 3、10、30 秒，每次输入模式被改写后的 0.5 秒，以及唤醒后，都写入 `05 03 00` 和 `03 03 00`。报告 3 和 5 各带 **2 字节**数据，VoodooI2C 的 `setReport` 会去掉开头的报告编号，所以必须传"编号 + 2 字节"，只传 1 字节会被触控板忽略。
-- 增加 `VoodooI2CKick`、`VoodooI2CSetFeature`、`VoodooI2CGetFeature`、`VoodooI2CDiag` 四个注册表属性接口，配合 `tools/touchpad/vi2ckick.c` 使用。
-
-编译：`tools/touchpad/build-voodooi2chid.sh`（只需要 Command Line Tools，不用 Xcode 工程），把生成的二进制替换进 CI 版 kext。
-
-### 3. 关屏再点亮整机冻结
-
-**现象**：屏幕自动关闭后再点亮，几秒到几十秒内整机冻结，网络也断开。如果系统先进入"暗唤醒"再睡眠，就会 panic：`Sleep transition timed out ... IOGraphicsFamily`。
-
-**原因**：苹果的 Tiger Lake 显卡驱动在显示器休眠（doze）时会让显示引擎进入 DC6，并上传驱动自带的 **Tiger Lake** 显示微控制器程序，这个程序不适用于 Raptor Lake-P。点亮后显示引擎不停地发中断（中断风暴）。我用自制的寄存器跟踪器加看门狗抓到过一次 panic，中断寄存器被访问约 42.5 万次/秒，正常约 1000 次/秒。
-
-**修复**：使用苹果驱动自带的启动参数 `-nodisplaysleepDC6 -nopsr`。关屏 30 秒、60 秒、120 秒的长时间测试都通过了。
-
-驱动里还有 `-noDC9`、`-nopsrexit`、`-forcepsr` 这几个开关，这台机器暂时用不上。
-
-### 4. 蓝牙登录时内核崩溃（`patches/IntelBTPatcher-*.patch`）
-
-IntelBTPatcher 会挂钩所有 USB 设备的 `deviceRequest`。登录时摄像头服务 UVCAssistant 发来的请求，描述符没有固定在内存里，被它读取就会 panic。补丁限制它只处理 Intel 蓝牙控制器（`idVendor 0x8087`、`bDeviceClass 0xE0`）。
-
-### 5. 扬声器（`tools/audio/`）
-
-ALC298 后面接了 4 颗智能功放（`0x38/0x39/0x3c/0x3d`），需要按 Linux `ALC298_FIXUP_LG_GRAM_STYLE_14` 的系数序列初始化，播放时才打开。AppleALC 的 layout 3 只驱动 `0x14` 引脚，第二个扬声器引脚 `0x17` 也要打开。`lggram-audiod` 通过 AppleALC 的 `ALCUserClientProvider`（需要 `alcverbs=1`）做这些事，唤醒后会重新初始化。
+- `patches/VoodooI2CHID-lg-gram-ptp-fix.patch`：修复 TOPS0102 触控板 Precision Touchpad Input Mode 与 Selective Reporting 写入长度，解决开机偶发无响应。
+- `patches/IntelBTPatcher-2.5.3-intel-only-filter.patch`：限定仅拦截 Intel 蓝牙设备 `deviceRequest`，避免 Sequoia 下引发 USB 键盘/外设异常。
+- `tools/audio/lggram-audiod.swift`：开机及唤醒后自动通过 `ALCUserClientProvider`（`alcverbs=1`）初始化 4 颗智能功放并打开 0x17 引脚。
 
 ## 排障
 
@@ -278,44 +271,45 @@ ALC298 后面接了 4 颗智能功放（`0x38/0x39/0x3c/0x3d`），需要按 Lin
 | 触控板没反应 | `vi2ckick diag` 看计数；手动修复：`vi2ckick set 050300; vi2ckick set 030300` |
 | 开机后 Wi-Fi 不自动连 | `wifikick` 会自动处理，日志在 `/var/log/wifikick.log` |
 | 没声音 | `sudo launchctl kickstart -k system/com.lggram.audiod`，日志在 `/var/log/lggram-audiod.log` |
+| 查看 S0ix 睡眠驻留率 | `ioreg -r -c S0ixStandby -l \| grep -E "Last residency|Last LPM|Last C-state|RTS522A"` |
 | 重置 NVRAM 后默认进了 Windows | 系统设置 → 启动磁盘，重新选 macOS |
 
 ### 已知问题
 
-- **图形/视频稳定性**：0.8.0 在本机 Sequoia 上已启用挂死恢复钩子，但不保证所有故障都能恢复。HEVC Main/Main10 的强制硬解短样片测试通过；IPTV 播放仍出现过 GPU 挂起和 WindowServer watchdog 五国。不能由“支持硬解”推导所有播放器稳定。
-- **HDR**：已通过修正 CoreDisplay 的 CPU 代数判断开放内屏 EDR（potential/current EDR 2.0，QuickTime 播放 PQ/BT.2020 10-bit HEVC 实测 current EDR 2.0）。系统设置没有内屏 HDR 开关属正常（仅外接 HDR10 显示器有）。Safari 的 YouTube 4K/HDR 不可用：本机 WebKit 不支持 YouTube 使用的 VP9/AV1（`(dynamic-range: high)` 已匹配，属编解码器限制而非 EDR 问题）。Chrome 有 VP9/AV1，但 Chromium 在 x86 内屏且潜在 EDR ≤ 2.0 时刻意关闭 HDR（[crbug 1402882](https://crbug.com/1402882)）；实测用 `--force-color-profile=hdr10` 强行开启后，YouTube 虽能提供 2160p60 HDR（format 337，VP9.2），但播放时连续触发 GPU 挂起和 WindowServer 看门狗重启，**因此该强制方案不可用，不要使用**。HDR 内容请用 QuickTime/系统播放器播放 HEVC HDR 片源；Chrome 保持默认 SDR 配置（4K 可用）。
-
-- **整机睡眠（S3）**：FADT 里开着 `LOW_POWER_S0_IDLE_CAPABLE`，DSDT 的 `_S3` 只有在 `If (SS3)` 时才定义。macOS 进 S3 后唤醒会卡在固件阶段（`Sleep Wake failure in EFI 0x22 0x1f`），然后冷启动。
-- **休眠**：
-  - macOS 的睡眠策略（`X86PlatformPlugin`）会把 `hibernatemode 25` 否决成 `DeepIdle`（类型 7）。
-  - 加 HibernationFixup（`hbfx-ahbm=1`、`hibernatemode 3`、`standbydelay` 设为 0）后，睡眠策略能改成休眠，但镜像仍写不进去，原因还没查清，所以没有放进 EFI。
-  - 另外，这台机器运行时写入的 NVRAM 只在正常关机时才同步到闪存，强制断电会全部丢失。
-- **触控板**用的是轮询模式。GPIO 中断模式下，开机初始化有时要 40 秒，偶尔失败。
+- **Type-C 外接显示热拔出**：经 Type-C 扩展坞热拔出外接显示器时曾触发 `IOAccelDisplayPipeTransaction` 超时与 WindowServer 看门狗重启；外接显示路径尚未完成稳定性验证。
+- **插电满电时的短暂暗唤醒**：插着电源且电池处于接近满电（`FullyCharged=No`）状态时，macOS 可能每隔几分钟做一次短暂暗唤醒（拔电电池睡眠不受影响），可参考 [S0ixStandby BATTERY-FULL.md](https://github.com/labrouss/S0ixStandby/blob/main/docs/BATTERY-FULL.md)。
+- **浏览器 HDR**：Safari WebKit 不支持 YouTube 的 VP9/AV1 编码；Chrome 请保持默认 SDR 配置，不要强加 `--force-color-profile=hdr10`（强开 HDR 会触发 GPU 挂起）。内屏 HDR 请用 QuickTime 播放 HEVC PQ/BT.2020 片源。
+- **休眠（Hibernate）**：`hibernatemode 25` 镜像写入在当前固件下仍不可用，建议使用真 S0ix 深度睡眠（`hibernatemode 0`）。
+- **触控板**：使用轮询模式（`-vi2c-force-polling`），GPIO 中断模式在开机阶段偶发超时。
+- **内置麦克风**：Intel SST DMIC 在 macOS 下不可用，需使用耳机孔或外接/蓝牙麦克风。
 
 ## 目录结构
 
 ```
 EFI/BOOT/BOOTx64.efi        OpenCore 引导文件（仅 U 盘启动用）
 EFI/OC/                     OpenCore 1.0.8 + 驱动 + ACPI + OpenCanopy 主题
-ACPI-src/                   SSDT 源码
-patches/                    WhateverXe / VoodooI2CHID / IntelBTPatcher 补丁
+ACPI-src/                   SSDT 源码（含 SSDT-LPS0 / SSDT-LID-PRW0）
+patches/                    WhateverXe / S0ixStandby / VoodooI2CHID / IntelBTPatcher 补丁
+resources/display/          原厂 256B EDID 备份
 tools/install.sh            安装后工具一键安装
 tools/audio/                扬声器服务（lggram-audiod）和手动功放脚本
 tools/wifikick/             开机 Wi-Fi 自动重连
 tools/touchpad/             vi2ckick 和 VoodooI2CHID 编译脚本
+tools/diagnostics/          显示与 HEVC 硬解检测工具
 ```
 
 ## 致谢与许可
 
-- [acidanthera](https://github.com/acidanthera)：OpenCore、Lilu、VirtualSMC、AppleALC、RestrictEvents、NVMeFix、VoodooPS2、BrcmPatchRAM、BrightnessKeys、HibernationFixup
-- [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) 与 [WhateverXe-Graphics](https://github.com/b00t0x/WhateverXe-Graphics)
+- [acidanthera](https://github.com/acidanthera)：OpenCore、Lilu、VirtualSMC、AppleALC、RestrictEvents、CPUFriend、NVMeFix、VoodooPS2、BrcmPatchRAM、BrightnessKeys
+- [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe)、[WhateverXe-Graphics](https://github.com/b00t0x/WhateverXe-Graphics)、[AMFIAnchor](https://github.com/b00t0x/AMFIAnchor)、[CpuTopologyRebuild](https://github.com/b00t0x/CpuTopologyRebuild)
+- [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby)：macOS S0ix 现代待机支持框架
 - [samranahmad09/WhateverXe-RaptorLakeP](https://github.com/samranahmad09/WhateverXe-RaptorLakeP)：Raptor Lake-P 硬件调研
 - [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C)
 - [OpenIntelWireless](https://github.com/OpenIntelWireless) 与 [lshbluesky/IntelBluetoothFirmware](https://github.com/lshbluesky/IntelBluetoothFirmware)
-- [1Revenger1/ECEnabler](https://github.com/1Revenger1/ECEnabler)、dhinakg（AMFIPass）
-- Linux 内核 `sound/hda/codecs/realtek` 的 LG gram Style 功放初始化序列
+- [1Revenger1/ECEnabler](https://github.com/1Revenger1/ECEnabler)
+- Linux 内核 `sound/hda/codecs/realtek`（LG gram Style 功放初始化）与 `drivers/misc/cardreader/rts5227.c`（RTS522A 断电序列）
 
-EFI 里的二进制和补丁过的组件，版权都归原作者，按各自的许可证分发：OpenCore、Lilu 等为 BSD-3-Clause，VoodooI2C、itlwm 等为 GPL-2.0。`patches/` 下的补丁遵循被修改项目的许可证。`tools/` 下的自写脚本以 MIT 许可发布。
+EFI 里的二进制和补丁过的组件，版权都归原作者，按各自的许可证分发：OpenCore、Lilu、WhateverXe、AMFIAnchor、S0ixStandby 等为 BSD-3-Clause，VoodooI2C、itlwm 等为 GPL-2.0。`patches/` 下的补丁遵循被修改项目的许可证。`tools/` 下的自写脚本以 MIT 许可发布。
 
 本项目仅供学习研究。请遵守 Apple 的软件许可协议。
 
@@ -323,26 +317,16 @@ EFI 里的二进制和补丁过的组件，版权都归原作者，按各自的�
 
 ## English summary
 
-OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 3200×2000 120 Hz OLED)** running **macOS Sequoia 15.8.2**, SMBIOS MacBookPro16,2. SMBIOS identifiers in `config.plist` are placeholders: generate your own.
+OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 3200×2000 120 Hz OLED)** running **macOS Sequoia 15.8.2**, SMBIOS `MacBookPro16,2`. SMBIOS identifiers in `EFI/OC/config.plist` are placeholders: generate your own before booting.
 
 **Working**:
-- Iris Xe acceleration (WhateverXe 0.8.0 + the eDP/DPCD-backlight patch in `patches/`, plus WhateverXe Graphics 0.4.1), 120 Hz HiDPI and brightness, including Fn keys; brightness remains adjustable after an automatic display-off/wake cycle (the DPCD AUX mode/enable is re-asserted on every change)
-- Display off/on, which needs the Apple TGL framebuffer boot-args `-nodisplaysleepDC6 -nopsr`; without them waking the display ends in a display-interrupt storm and a hard freeze
-- I2C touchpad (VoodooI2C CI + a VoodooI2CHID patch that writes the PTP Selective Reporting feature with its full 2-byte payload)
-- Speakers (`tools/audio` initialises the 4 smart amps), Wi-Fi (AirportItlwm), Bluetooth (lshbluesky IntelBluetoothFirmware 2.5.3 + an Intel-only IntelBTPatcher filter), NVMe and battery
-- Camera and USB
-- Hardware HEVC Main/Main10 decoding: forced-hardware VideoToolbox tests decoded 96/96 frames for each 720p24 sample, with zero decode errors. This is not a long-duration or all-player stability guarantee.
-- The full 256-byte factory EDID is retained, including the original DisplayID 2.0 timings and HDR metadata; no HDR capabilities are invented.
-- Internal-panel HDR (EDR): the CoreDisplay CPU-generation check is corrected for this non-SGX Raptor Lake-P, raising `maximumPotentialExtendedDynamicRangeColorComponentValue` from 1.0 to 2.0. QuickTime playback of a PQ/BT.2020 10-bit HEVC clip measured a live `maximumExtendedDynamicRangeColorComponentValue` of 2.0. macOS offers no HDR toggle for built-in panels (that switch is only for external HDR10 displays); internal HDR is EDR-based. Requires `-wex-hdrleaf2 -wex-hdradapt`, and ordinary CPU feature queries are unchanged.
+- **Iris Xe acceleration**: WhateverXe 0.8.4 + `patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch` + WhateverXe Graphics 0.4.5 + AMFIAnchor 0.1.2 (includes CCS0 ForceWake underflow fix, Render ForceWake lease, Adaptive RPS, and WM fast path).
+- **Internal 3200×2000 @ 120.00 Hz HiDPI OLED**: DPCD AUX brightness (incl. Fn keys & post-wake), internal HDR/EDR 2.0 (CoreDisplay CPU generation fix), hardware HEVC Main / Main10 decoding (verified before and after sleep/wake), Metal compute.
+- **True S0ix Modern Standby (`Deep Idle`)**: measured **CC7 99%, PC10 99%, S0i3.0 ~97.7%** (power LED turns off during sleep), physical lid close/open wake via EC GPE `0x6E` (`SSDT-LID-PRW0` + `_Q6C` thermal SCI storm disarm + `DPOF` IOM latch prevention), Ice Lake-U CPUID spoof (`0x000706E5` preserving 16 logical CPUs to unlock XCPM C7–C10), `S0ixStandby` 0.6.19 + `-s0ixrtsxpm` (Realtek RTS522A chip power-down), Display 13 sleep power-well shutdown + DC9 exit/restore (`-wex-d13-sleep-wells`), zero wake stripes (`Display13DBUF::upgradePlanarPrimaryRaw`), and deferred S0ix CSB wake reset (`TGLCSBWake`).
+- **CPU topology & power management**: `CpuTopologyRebuild` 2.0.2 + `CPUFriend` 1.3.0 (`EPP=0x20`, `perf-bias=0x03`).
+- **Peripherals**: I2C touchpad (polling mode + PTP fix), speakers (`tools/audio` initializes the 4 smart amps on boot & wake), Wi-Fi (`AirportItlwm`), Bluetooth (`IntelBluetoothFirmware` 2.5.3 + Intel-only `IntelBTPatcher` filter), NVMe, battery, camera, USB.
 
-**Not working / unresolved**:
-- Safari/YouTube 4K and HDR playback: this WebKit build supports HEVC/H.264 but not VP9/AV1, which YouTube uses for 4K and HDR streams. `(dynamic-range: high)` already matches in WebKit, so this is a codec limitation rather than an EDR one; use QuickTime or an HEVC HDR source to exercise the EDR path. Chrome has VP9/AV1 but deliberately disables HDR on x86 built-in displays when potential EDR <= 2.0 ([crbug 1402882](https://crbug.com/1402882)); forcing `--force-color-profile=hdr10` made YouTube offer 2160p60 HDR (format 337, VP9.2) but repeatedly triggered GPU hangs and WindowServer watchdog restarts, so **do not force it** — keep Chrome at its default SDR configuration (4K still works).
-- IPTV playback can still hang the GPU and lead to a WindowServer watchdog panic, even with the 0.8.0 recovery hook active.
-- S3 sleep: the firmware is Modern-Standby only, so resume becomes a cold boot
-- Hibernation: the image is never written, even with HibernationFixup
-- Internal DMIC, LG WMI Fn keys other than brightness, Wi-Fi 7 MLO / WPA3-only networks
-
-**Untested**: external displays.
-
-Install the EFI next to Windows' boot files in the ESP, add a firmware entry with `bcdedit`, install WhateverXe Graphics, run `sudo tools/install.sh`, and disable sleep with `pmset` (see step 6).
-
+**Known issues / not working**:
+- External display hot-unplug over a Type-C hub has triggered an `IOAccelDisplayPipeTransaction` timeout and WindowServer watchdog restart; external displays are not yet qualified.
+- Classic S3 and disk hibernation are unsupported by OEM firmware (replaced by S0ix Deep Idle).
+- Internal DMIC (Intel SST), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
