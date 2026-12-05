@@ -23,3 +23,5 @@ for s in com.lggram.audiod com.lggram.wifikick; do
 done
 rm -rf "$T"
 echo "installed: lggram-audiod, wifikick, vi2ckick"
+echo "note: to enable the built-in Intel SOF digital microphone (DMIC + RNNoise + Siri), run:"
+echo "  sudo ./tools/sofdmic/install.sh"

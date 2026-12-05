@@ -2,7 +2,7 @@
 
 LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz OLED）运行 macOS Sequoia 15.8.2 的完整 EFI、补丁源码、ACPI 源码和安装后工具。
 
-核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**Type-C 外接显示（高刷 / HiDPI / 镜像扩展 / 热插拔）**、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
+核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**Type-C 外接显示（高刷 / HiDPI / 镜像扩展 / 热插拔）**、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、**内置数字麦克风（自研 `IntelSOFDMIC.kext` v0.3.0：Intel cAVS 2.5 SOF IPC4 + RNNoise 神经网络降噪 + Siri `'imic'` + S0ix 自动断电）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
 
 **本仓库的 EFI 已去除个人信息**：`PlatformInfo > Generic` 里的序列号、MLB、SystemUUID、ROM 都是占位值，使用前必须生成自己的（见[第 4 步](#4-生成-smbios)）。
 
@@ -35,7 +35,7 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 | 硬盘 | SK hynix PC801 512 GB NVMe（`1C5C:1959`） |
 | 无线 | Intel AX211（Wi-Fi `8086:51F1`，蓝牙 `8087:0033`） |
 | 读卡器 | Realtek RTS522A PCIe Card Reader（`10EC:522A`） |
-| 声卡 | Realtek ALC298（`1854:0492`）+ 4 颗智能功放 |
+| 声卡 | Realtek ALC298（`1854:0492`）+ 4 颗智能功放 + Intel cAVS 2.5 DSP（`8086:51CA`）双阵列 PDM 数字麦克风 |
 | 触控板 | TOPS0102（`35CC:0103`），I2C HID，挂在 I2C0（`8086:51E8`） |
 | 键盘 | PS/2 |
 
@@ -63,7 +63,7 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 | 触控板 | ✅ | 多指手势；轮询模式；本仓库补丁修复"开机后不响应" |
 | 扬声器 | ✅ | 需安装 `lggram-audiod`（初始化 4 颗功放、打开 0x17 引脚，唤醒后自动重新初始化） |
 | 耳机孔 | ✅ | 正常 |
-| 内置麦克风 | ❌ | Intel SST 数字麦克风（PCH DMIC），macOS 不支持 |
+| **内置麦克风（Intel SST DMIC）** | ✅ | 自研 [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0（SOF IPC4 + 本机 NHLT + **RNNoise 神经网络降噪** + Siri `'imic'` + 500 ms 卡死自愈看门狗），与 AppleALC 扬声器共存；空闲 5 s 与 S0ix 睡眠自动断电恢复 |
 | Wi-Fi（2.4G/5G） | ✅ | AirportItlwm（Sequoia alpha）；睡眠唤醒后正常恢复，`wifikick` 兜底开机重连 |
 | Wi-Fi 7 MLO / 仅 WPA3 网络 | ❌ | AirportItlwm 不支持 WPA3 |
 | 蓝牙 | ✅ | lshbluesky 分支 IntelBluetoothFirmware 2.5.3 + 本仓库补丁 |
@@ -138,7 +138,15 @@ mountvol S: /D
    - `wifikick`：开机 60 秒内没拿到 IP，就自动重开一次 Wi-Fi；
    - `vi2ckick`：触控板诊断和手动修复。
 
-3. **配置 S0ix 现代待机睡眠**（启用正常睡眠，关闭休眠、Power Nap、网络唤醒等干扰项）：
+3. **内置数字麦克风驱动**（Intel cAVS 2.5 SOF IPC4 + RNNoise 降噪 + Siri `'imic'`，详见 [tools/sofdmic/README.md](tools/sofdmic/README.md)）：
+
+   ```bash
+   sudo ./tools/sofdmic/install.sh
+   ```
+
+   安装后**重启一次 macOS**，在 **系统设置 → 声音 → 输入** 中选择 **`Built-in Digital Microphone`** 即可（默认 RNNoise 90% 降噪、输入音量 `+30 dB`；终端可用 `sudo sofdmic-ctl status` / `nr <0..100>` / `gate <0|20..70>` 实时调节）。
+
+4. **配置 S0ix 现代待机睡眠**（启用正常睡眠，关闭休眠、Power Nap、网络唤醒等干扰项）：
 
    ```bash
    sudo pmset -a disablesleep 0 hibernatemode 0 standby 0 powernap 0 proximitywake 0 tcpkeepalive 0 lidwake 1
@@ -147,7 +155,7 @@ mountvol S: /D
    sudo rm -f /var/vm/sleepimage
    ```
 
-4. **默认启动 macOS**：系统设置 → 通用 → 启动磁盘，选 macOS。
+5. **默认启动 macOS**：系统设置 → 通用 → 启动磁盘，选 macOS。
 
 ### 7. 隐藏 OpenCore 菜单里多余的条目（可选）
 
@@ -261,7 +269,15 @@ python3 tools/build.py --release
 
 基于上游 [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) 0.6.19（`c951df4`，已向上游提交 [PR #23](https://github.com/labrouss/S0ixStandby/pull/23)）。LG gram 16Z90RS 上未绑驱动的 Realtek RTS522A 读卡器（`10EC:522A`，位于根端口 `00:1c.0` / PMC `SPA`）即使被置于 D3hot 仍会阻止 PMC 进入 S0i3.0（`PC10=99%` 但 `SLP_S0=0`）。新增 opt-in 参数 `-s0ixrtsxpm`，按 Linux `rts522a_force_power_down` 流程在进 D3hot 前执行芯片级时钟门控与下电（`CLK_PM_EN`、`PETXCFG`、`D3_DELINK_MODE_EN`、`PME_FORCE_CTL`、`FPDCTL ALL_POWER_DOWN`），使真 S0i3.0 驻留率从 0% 提升至 **97.7%**。
 
-### 3. VoodooI2CHID / IntelBTPatcher / 扬声器服务
+### 3. IntelSOFDMIC：自研 Intel cAVS 2.5 SOF IPC4 内置麦克风驱动（`tools/sofdmic/`）
+
+LG gram 16Z90RS 的双阵列数字麦克风（PDM DMIC）直连 Intel PCH cAVS 2.5 DSP（`8086:51CA`）而非 Realtek ALC298，AppleHDA / AppleALC 无法识别。自研驱动 [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0 通过 `/Library/Extensions`（AuxKC）加载，在不影响 AppleALC 扬声器与 S0ix 睡眠的前提下提供完整内置麦克风支持：
+- **零冲突共存**：匹配 `IOResources` 并映射 `HDEF@1F,3` BAR0/BAR4，从高端流描述符分配独立未占用通道（`SD[6]`/`SD[15]`），全零中断轮询，不触碰 `GCTL`/`INTCTL`/`CORB`/`RIRB` 与 AppleHDA 活动流。
+- **SOF IPC4 + 动态 NHLT**：通过 CL-DMA 引导 Intel 官方签名 `sof-rpl.ri`（v2.12.0.1，冷启 ~137 ms），动态解析本机 `NHLT-1.aml` 构建双管线 IPC4 采集通路（48 kHz / 2ch / 32-bit，128 KiB 环形缓冲）。
+- **RNNoise v0.1.1 实时神经降噪 + 严格浮点隔离**：前级 `+24 dB` 电平匹配 + 95 Hz 4 阶高通 + RNNoise 神经网络降噪（实测停顿底噪降低 `-30.9 dB`、人声仅 `-0.3 dB`、约 1.3% 单核 CPU）+ 可选近场人声门限 + `-1 dBFS` 峰值限幅器；所有内核线程翻译单元强制 `-mno-sse` 编译（0 条 SSE/FPU 指令），仅 `convertInputSamples` 在 `coreaudiod` 线程中隔离执行浮点降噪。
+- **Siri `'imic'` + 看门狗 + S0ix 断电**：发布 `'bltn'` + `'imic'` 输入源（支持 Siri/听写），500 ms DMA 卡死两级自动恢复看门狗，录音结束 5 秒及系统 S0ix 睡眠前自动断电并逐位恢复 HDEF/PCI 寄存器。
+
+### 4. VoodooI2CHID / IntelBTPatcher / 扬声器服务
 
 - `patches/VoodooI2CHID-lg-gram-ptp-fix.patch`：修复 TOPS0102 触控板 Precision Touchpad Input Mode 与 Selective Reporting 写入长度，解决开机偶发无响应。
 - `patches/IntelBTPatcher-2.5.3-intel-only-filter.patch`：限定仅拦截 Intel 蓝牙设备 `deviceRequest`，避免 Sequoia 下引发 USB 键盘/外设异常。
@@ -288,6 +304,7 @@ python3 tools/build.py --release
 | 触控板没反应 | `vi2ckick diag` 看计数；手动修复：`vi2ckick set 050300; vi2ckick set 030300` |
 | 开机后 Wi-Fi 不自动连 | `wifikick` 会自动处理，日志在 `/var/log/wifikick.log` |
 | 没声音 | `sudo launchctl kickstart -k system/com.lggram.audiod`，日志在 `/var/log/lggram-audiod.log` |
+| 内置麦克风状态/调降噪 | `sudo sofdmic-ctl status`；调 RNNoise 强度 `sudo sofdmic-ctl nr 90`（`0` 为直通）；紧急禁用加 boot-arg `-sofdmic-off` |
 | 查看 S0ix 睡眠驻留率 | `ioreg -r -c S0ixStandby -l \| grep -E "Last residency|Last LPM|Last C-state|RTS522A"` |
 | 重置 NVRAM 后默认进了 Windows | 系统设置 → 启动磁盘，重新选 macOS |
 
@@ -298,7 +315,7 @@ python3 tools/build.py --release
 - **浏览器 HDR**：Safari WebKit 不支持 YouTube 的 VP9/AV1 编码；Chrome 请保持默认 SDR 配置，不要强加 `--force-color-profile=hdr10`（强开 HDR 会触发 GPU 挂起）。内屏 HDR 请用 QuickTime 播放 HEVC PQ/BT.2020 片源。
 - **休眠（Hibernate）**：`hibernatemode 25` 镜像写入在当前固件下仍不可用，建议使用真 S0ix 深度睡眠（`hibernatemode 0`）。
 - **触控板**：使用轮询模式（`-vi2c-force-polling`），GPIO 中断模式在开机阶段偶发超时。
-- **内置麦克风**：Intel SST DMIC 在 macOS 下不可用，需使用耳机孔或外接/蓝牙麦克风。
+- **内置麦克风首次安装**：`IntelSOFDMIC.kext` 依赖 `IOAudioFamily`，需通过 `sudo ./tools/sofdmic/install.sh` 装入 `/Library/Extensions`（AuxKC）并重启一次生效，不能直接放入 `EFI/OC/Kexts`。
 
 ## 目录结构
 
@@ -310,6 +327,7 @@ patches/                    WhateverXe / S0ixStandby / VoodooI2CHID / IntelBTPat
 resources/display/          原厂 256B EDID 备份
 tools/install.sh            安装后工具一键安装
 tools/audio/                扬声器服务（lggram-audiod）和手动功放脚本
+tools/sofdmic/              自研 IntelSOFDMIC.kext v0.3.0（SOF IPC4 内置麦克风 + RNNoise + Siri 'imic'）源码、预编译驱动与安装脚本
 tools/wifikick/             开机 Wi-Fi 自动重连
 tools/touchpad/             vi2ckick 和 VoodooI2CHID 编译脚本
 tools/diagnostics/          显示与 HEVC 硬解检测工具
@@ -320,13 +338,14 @@ tools/diagnostics/          显示与 HEVC 硬解检测工具
 - [acidanthera](https://github.com/acidanthera)：OpenCore、Lilu、VirtualSMC、AppleALC、RestrictEvents、CPUFriend、NVMeFix、VoodooPS2、BrcmPatchRAM、BrightnessKeys
 - [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe)、[WhateverXe-Graphics](https://github.com/b00t0x/WhateverXe-Graphics)、[AMFIAnchor](https://github.com/b00t0x/AMFIAnchor)、[CpuTopologyRebuild](https://github.com/b00t0x/CpuTopologyRebuild)
 - [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby)：macOS S0ix 现代待机支持框架
+- [thesofproject/sof-bin](https://github.com/thesofproject/sof-bin)（Intel SOF IPC4 签名固件，BSD-3-Clause）、[xiph/rnnoise](https://github.com/xiph/rnnoise)（RNNoise v0.1.1 神经网络降噪，BSD-3-Clause）、[new-green/VoodooHDA-SOF](https://github.com/new-green/VoodooHDA-SOF)（RNNoise 内核适配与看门狗思路）、[shubhambanekar/LatSOFAudio](https://github.com/shubhambanekar/LatSOFAudio)（Siri `'imic'` 选择器经验）
 - [samranahmad09/WhateverXe-RaptorLakeP](https://github.com/samranahmad09/WhateverXe-RaptorLakeP)：Raptor Lake-P 硬件调研
 - [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C)
 - [OpenIntelWireless](https://github.com/OpenIntelWireless) 与 [lshbluesky/IntelBluetoothFirmware](https://github.com/lshbluesky/IntelBluetoothFirmware)
 - [1Revenger1/ECEnabler](https://github.com/1Revenger1/ECEnabler)
-- Linux 内核 `sound/hda/codecs/realtek`（LG gram Style 功放初始化）与 `drivers/misc/cardreader/rts5227.c`（RTS522A 断电序列）
+- Linux 内核 `sound/hda/codecs/realtek`（LG gram Style 功放初始化）、`sound/soc/sof/intel/`（cAVS 2.5 SOF IPC4 参考）与 `drivers/misc/cardreader/rts5227.c`（RTS522A 断电序列）
 
-EFI 里的二进制和补丁过的组件，版权都归原作者，按各自的许可证分发：OpenCore、Lilu、WhateverXe、AMFIAnchor、S0ixStandby 等为 BSD-3-Clause，VoodooI2C、itlwm 等为 GPL-2.0。`patches/` 下的补丁遵循被修改项目的许可证。`tools/` 下的自写脚本以 MIT 许可发布。
+EFI 里的二进制和补丁过的组件，版权都归原作者，按各自的许可证分发：OpenCore、Lilu、WhateverXe、AMFIAnchor、S0ixStandby、IntelSOFDMIC、Intel SOF 固件与 RNNoise 为 BSD-3-Clause，VoodooI2C、itlwm 等为 GPL-2.0。`patches/` 下的补丁遵循被修改项目的许可证。`tools/` 下的其余自写脚本以 MIT 许可发布。
 
 本项目仅供学习研究。请遵守 Apple 的软件许可协议。
 
@@ -342,6 +361,7 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 - **True S0ix Modern Standby (`Deep Idle`)**: measured **CC7 99%, PC10 99%, S0i3.0 ~97.7%** (power LED turns off during sleep), physical lid close/open wake via EC GPE `0x6E` (`SSDT-LID-PRW0` + `_Q6C` thermal SCI storm disarm + `DPOF` IOM latch prevention), Ice Lake-U CPUID spoof (`0x000706E5` preserving 16 logical CPUs to unlock XCPM C7–C10), `S0ixStandby` 0.6.19 + `-s0ixrtsxpm` (Realtek RTS522A chip power-down), Display 13 sleep power-well shutdown + DC9 exit/restore (`-wex-d13-sleep-wells`), zero wake stripes (`Display13DBUF::upgradePlanarPrimaryRaw`), and deferred S0ix CSB wake reset (`TGLCSBWake`).
 - **CPU topology & power management**: `CpuTopologyRebuild` 2.0.2 + `CPUFriend` 1.3.0 (`EPP=0x20`, `perf-bias=0x03`).
 - **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (both GPU-scaled and pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (fixes Display 13 MBUS 2×2 slice-pair power in `Display13DBUF::requiredSlices`, GPU-scaled `fb+0x4340` logical surfaces in `Display13FBMemory::nativeLogicalSurface`, and pipe-scaler downscaling + 2 pixels/CDCLK budget in `Display13WM`).
+- **Built-in Digital Microphone (Intel SST / cAVS 2.5 DMIC)**: custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0 (installed to `/Library/Extensions` via `sudo ./tools/sofdmic/install.sh`) boots Intel-signed SOF IPC4 firmware (`sof-rpl.ri` v2.12.0.1) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background reduction, strictly SSE-isolated from kernel threads) with optional near-voice gate and `sofdmic-ctl` live tuning, publishes native `'bltn'`/`'imic'` for Siri & Dictation, and includes a 500 ms stall-recovery watchdog.
 - **Peripherals**: I2C touchpad (polling mode + PTP fix), speakers (`tools/audio` initializes the 4 smart amps on boot & wake), Wi-Fi (`AirportItlwm`), Bluetooth (`IntelBluetoothFirmware` 2.5.3 + Intel-only `IntelBTPatcher` filter), NVMe, battery, camera, USB.
 
 **Upstream contributions**:
@@ -351,4 +371,4 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 **Known issues / not working**:
 - Apple's Intel TGL framebuffer disables DSC (`DSCSupport=0`) and does not parse HDMI 2.1 `HF-EEODB` extension-block overrides: for 5120×1440 @ 120 Hz ultrawide monitors, use a direct 4-lane Type-C → DisplayPort 1.4 cable (with monitor OSD set to a non-DSC refresh rate) or a standard `/Library/Displays/Contents/Resources/Overrides/` DisplayID 1.3 override over HDMI 2.0.
 - Disk hibernation (`hibernatemode 25`) is unsupported (use S0ix Modern Standby sleep with `hibernatemode 0`; OEM firmware has no legacy S3).
-- Internal DMIC (Intel SST), hardware ALS (no physical ambient light sensor present), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
+- Hardware ALS (no physical ambient light sensor present), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
