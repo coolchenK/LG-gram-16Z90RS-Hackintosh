@@ -433,9 +433,7 @@ public:
 
     static constexpr OSType kHotKeySignature = 'LGFN';
     static constexpr UInt32 kHotKeyIdBare    = 1u;
-    static constexpr UInt32 kHotKeyIdOpt     = 2u;
-    static constexpr UInt32 kHotKeyIdShift   = 3u;
-    static constexpr UInt32 kHotKeyIdCtrl    = 4u;
+    static constexpr UInt32 kHotKeyIdShift   = 2u;
 
     explicit LGFanCarbonF1HotKey(TriggerCallback cb) : callback_(std::move(cb)) {}
     ~LGFanCarbonF1HotKey() { shutdown(); }
@@ -480,14 +478,12 @@ public:
                 UInt32 mods;
                 bool   required;
             };
-            const Binding bindings[4] = {
-                { kHotKeyIdBare,  0u,         true  },
-                { kHotKeyIdOpt,   optionKey,  false },
-                { kHotKeyIdShift, shiftKey,   false },
-                { kHotKeyIdCtrl,  controlKey, false }
+            const Binding bindings[2] = {
+                { kHotKeyIdBare,  0u,       true  },
+                { kHotKeyIdShift, shiftKey, false }
             };
 
-            for (size_t i = 0; i < 4; ++i) {
+            for (size_t i = 0; i < 2; ++i) {
                 EventHotKeyID hkId{};
                 hkId.signature = kHotKeySignature;
                 hkId.id        = bindings[i].id;
@@ -511,7 +507,7 @@ public:
             }
 
             registered_ = true;
-            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey REGISTERED (kVK_F1=122 + Opt/Shift/Ctrl, reason=%s)\n",
+            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey REGISTERED (kVK_F1=122 + Shift, reason=%s)\n",
                          reason ? reason : "policy");
             std::fflush(stderr);
             return true;
@@ -537,7 +533,7 @@ public:
 
 private:
     void unregisterAllRefs() {
-        for (size_t i = 0; i < 4; ++i) {
+        for (size_t i = 0; i < 2; ++i) {
             if (hotKeyRefs_[i]) {
                 UnregisterEventHotKey(hotKeyRefs_[i]);
                 hotKeyRefs_[i] = nullptr;
@@ -563,11 +559,11 @@ private:
             nullptr,
             &hkId);
         if (st != noErr || hkId.signature != kHotKeySignature ||
-            hkId.id < kHotKeyIdBare || hkId.id > kHotKeyIdCtrl) {
+            hkId.id < kHotKeyIdBare || hkId.id > kHotKeyIdShift) {
             return eventNotHandledErr;
         }
 
-        const bool forceCooling = (hkId.id != kHotKeyIdBare);
+        const bool forceCooling = (hkId.id == kHotKeyIdShift);
         if (self->callback_) {
             self->callback_(forceCooling);
         }
@@ -576,7 +572,7 @@ private:
 
     TriggerCallback callback_;
     EventHandlerRef handlerRef_     = nullptr;
-    EventHotKeyRef  hotKeyRefs_[4]  = { nullptr, nullptr, nullptr, nullptr };
+    EventHotKeyRef  hotKeyRefs_[2]  = { nullptr, nullptr };
     bool            registered_     = false;
 };
 
@@ -1982,7 +1978,7 @@ static void printHudHelp() {
         "  lgfan-hud                                            作为常驻后台守护进程启动 (0%% 空闲 CPU)\n"
         "  lgfan-hud --preview [cool] [low|silent|normal|high]  预览冷却模式 OSD 弹窗 (默认 2.4 秒)\n"
         "  lgfan-hud --preview perf [eco|balanced|performance]  预览性能模式 OSD 弹窗 (默认 2.4 秒)\n"
-        "  lgfan-hud --preview ... --trigger <src>              指定预览触发来源 (fn_f1|fn_f9|mod_fn_f1|cli|auto)\n"
+        "  lgfan-hud --preview ... --trigger <src>              指定预览触发来源 (fn_f1|fn_shift_f1|cli|auto)\n"
         "  lgfan-hud --preview ... --duration <sec>             自定义显示时长 (0.2..30.0 秒)\n"
         "  lgfan-hud --help | -h                                显示此帮助信息\n"
         "  lgfan-hud --version | -V                             显示版本号\n",
@@ -1995,7 +1991,7 @@ int main(int argc, char **argv) {
         uint32_t previewChangeKind = kLGFanChangeCooling;
         uint32_t previewCoolMode   = kLGFanModeLow;
         uint32_t previewPerfMode   = kLGFanPerfBalanced;
-        uint32_t previewTrigger    = kLGFanTriggerHotkeyFnF9;
+        uint32_t previewTrigger    = kLGFanTriggerHotkeyModFnF1;
         bool hasExplicitTrigger    = false;
         NSTimeInterval duration    = kHudDefaultDuration;
 
@@ -2031,7 +2027,7 @@ int main(int argc, char **argv) {
                     } else if (tok == "cool" || tok == "cooling") {
                         previewChangeKind = kLGFanChangeCooling;
                         if (!hasExplicitTrigger) {
-                            previewTrigger = kLGFanTriggerHotkeyFnF9;
+                            previewTrigger = kLGFanTriggerHotkeyModFnF1;
                         }
                         ++i;
                         if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '-') {
@@ -2044,7 +2040,7 @@ int main(int argc, char **argv) {
                     } else if (lgFanParseMode(argv[i + 1], previewCoolMode)) {
                         previewChangeKind = kLGFanChangeCooling;
                         if (!hasExplicitTrigger) {
-                            previewTrigger = kLGFanTriggerHotkeyFnF9;
+                            previewTrigger = kLGFanTriggerHotkeyModFnF1;
                         }
                         ++i;
                     } else if (lgFanParsePerfMode(argv[i + 1], previewPerfMode)) {
@@ -2061,7 +2057,7 @@ int main(int argc, char **argv) {
                 }
             } else if (arg == "--trigger") {
                 if (i + 1 >= argc) {
-                    std::fprintf(stderr, "--trigger 需要参数 (fn_f1|fn_f9|mod_fn_f1|cli|auto)\n");
+                    std::fprintf(stderr, "--trigger 需要参数 (fn_f1|fn_shift_f1|cli|auto)\n");
                     return 2;
                 }
                 if (!lgFanParseTrigger(argv[++i], previewTrigger)) {

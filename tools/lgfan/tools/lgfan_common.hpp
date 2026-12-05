@@ -56,10 +56,10 @@ static inline bool lgFanIsValidPerfMode(uint32_t perfMode) {
     return perfMode < kLGFanPerfCount;
 }
 
-// Modifier detection for Option/Shift/Control + Fn+F1 (zero-TCC CGEventSourceFlagsState):
-// Shift = 0x20000, Control = 0x40000, Alternate/Option = 0x80000 -> mask 0xE0000
+// Modifier detection for Fn+Shift+F1 (zero-TCC CGEventSourceFlagsState):
+// ONLY Shift (kCGEventFlagMaskShift = 0x20000) switches Cooling Mode; Option/Control are ignored.
 static inline bool lgFanModifiersRequestCooling(uint64_t cgFlags) {
-    return (cgFlags & 0xE0000ULL) != 0ULL;
+    return (cgFlags & 0x20000ULL) != 0ULL;
 }
 
 static inline const char *lgFanPrefKeyForPerfMode(uint32_t perfMode) {
@@ -265,12 +265,8 @@ static inline bool lgFanParseTrigger(const char *raw, uint32_t &outTrigger) {
         outTrigger = kLGFanTriggerHotkeyFnF1;
         return true;
     }
-    if (s == "fn+f9" || s == "fnf9" || s == "fn_f9" || s == "3") {
-        outTrigger = kLGFanTriggerHotkeyFnF9;
-        return true;
-    }
-    if (s == "mod_fn_f1" || s == "mod+fn+f1" || s == "modfnf1" ||
-        s == "opt_fn_f1" || s == "shift_fn_f1" || s == "4") {
+    if (s == "fn+shift+f1" || s == "shift+fn+f1" || s == "fn_shift_f1" ||
+        s == "shift_fn_f1" || s == "mod_fn_f1" || s == "mod+fn+f1" || s == "modfnf1" || s == "4") {
         outTrigger = kLGFanTriggerHotkeyModFnF1;
         return true;
     }
@@ -673,7 +669,7 @@ static inline uint32_t lgFanSamplePl2WattsForPerf(uint32_t perfMode) {
 }
 
 // ============================================================================
-// Trigger & ChangeKind Metadata (v0.3.0: Fn+Q removed)
+// Trigger & ChangeKind Metadata (v0.3.1: ONLY Fn+F1 & Fn+Shift+F1)
 // ============================================================================
 
 static inline const char *lgFanChangeKindKey(uint32_t changeKind) {
@@ -690,8 +686,7 @@ static inline const char *lgFanTriggerKey(uint32_t trigger) {
         case kLGFanTriggerBoot:          return "boot";
         case kLGFanTriggerWake:          return "wake";
         case kLGFanTriggerHotkeyFnF1:    return "fn_f1";
-        case kLGFanTriggerHotkeyFnF9:    return "fn_f9";
-        case kLGFanTriggerHotkeyModFnF1: return "mod_fn_f1";
+        case kLGFanTriggerHotkeyModFnF1: return "fn_shift_f1";
         case kLGFanTriggerCli:           return "cli";
         default:                         return "other";
     }
@@ -702,8 +697,7 @@ static inline const char *lgFanTriggerDisplayZhEn(uint32_t trigger) {
         case kLGFanTriggerBoot:          return "开机默认 (Boot)";
         case kLGFanTriggerWake:          return "唤醒恢复 (Wake)";
         case kLGFanTriggerHotkeyFnF1:    return "快捷键 (Fn+F1)";
-        case kLGFanTriggerHotkeyFnF9:    return "快捷键 (Fn+F9)";
-        case kLGFanTriggerHotkeyModFnF1: return "快捷键 (修饰+Fn+F1)";
+        case kLGFanTriggerHotkeyModFnF1: return "快捷键 (Fn+Shift+F1)";
         case kLGFanTriggerCli:           return "命令行 (CLI)";
         default:                         return "自动/其他 (AUTO)";
     }
@@ -712,8 +706,7 @@ static inline const char *lgFanTriggerDisplayZhEn(uint32_t trigger) {
 static inline const char *lgFanTriggerHudTag(uint32_t trigger) {
     switch (trigger) {
         case kLGFanTriggerHotkeyFnF1:    return "Fn+F1";
-        case kLGFanTriggerHotkeyFnF9:    return "Fn+F9";
-        case kLGFanTriggerHotkeyModFnF1: return "⌥/⇧+Fn+F1";
+        case kLGFanTriggerHotkeyModFnF1: return "Fn+Shift+F1";
         case kLGFanTriggerCli:           return "CLI";
         case kLGFanTriggerBoot:
         case kLGFanTriggerWake:
@@ -1116,7 +1109,7 @@ static inline bool lgFanParseCliArgs(int argc, const char *const *argv,
             cmd.ecDumpExt = true;
         } else if (arg == "--trigger" && cmd.action == kCliActionOsdTest) {
             if (idx >= argc) {
-                errOut = "--trigger 需要参数 (fn_f1|fn_f9|mod_fn_f1|cli|auto)";
+                errOut = "--trigger 需要参数 (fn_f1|fn_shift_f1|cli|auto)";
                 return false;
             }
             if (!lgFanParseTrigger(argv[idx], cmd.osdTrigger)) {

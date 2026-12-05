@@ -422,20 +422,15 @@ static inline bool lgGramFanIsValidPerfMode(uint32_t perfMode) {
 
 static inline bool lgGramFanIsHotkeyTrigger(uint32_t trigger) {
     return trigger == kLGFanTriggerHotkeyFnF1 ||
-           trigger == kLGFanTriggerHotkeyFnF9 ||
            trigger == kLGFanTriggerHotkeyModFnF1;
 }
 
-// v0.3.0: ONLY Fn+F1 (0x0F070002 / fallbacks) and Fn+F9 (0x0F020000); Fn+Q (0x30010051) removed!
+// v0.3.1: ONLY Fn+F1 (0x0F070002 / fallbacks); Fn+Q (0x30010051) and Fn+F9 (0x0F020000) removed!
 static inline bool lgGramFanClassifyHotkey(uint32_t notifyCode, uint32_t eventCode,
                                            uint32_t &outTrigger) {
     if (notifyCode == kLGFanNotifyMisc) {
         if (eventCode == kLGFanEventFnF1 || eventCode == kLGFanEventQ3eFallback) {
             outTrigger = kLGFanTriggerHotkeyFnF1;
-            return true;
-        }
-        if (eventCode == kLGFanEventFnF9) {
-            outTrigger = kLGFanTriggerHotkeyFnF9;
             return true;
         }
     } else if (notifyCode == kLGFanNotifyLegacy) {

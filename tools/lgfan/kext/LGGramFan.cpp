@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // LGGramFan.cpp — LG gram 16Z90RS ACPI fan controller, Intel RAPL performance modes,
-// hotkey listener (Fn+F1 / Fn+F9), and VirtualSMC plugin (v0.3.0 / API v3).
+// hotkey listener (Fn+F1 / Fn+Shift+F1), and VirtualSMC plugin (v0.3.1 / API v3).
 
 #include "LGGramFan.hpp"
 
@@ -23,7 +23,7 @@
 #define PRODUCT_NAME LGGramFan
 #endif
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.3.0
+#define MODULE_VERSION 0.3.1
 #endif
 
 // Satisfy Lilu kern_util.hpp extern debug globals locally
@@ -1345,20 +1345,9 @@ IOReturn LGGramFan::handleAcpiNotifyLocked(uint32_t notifyCode) {
     }
     lastHotkeyNs_ = nowNs;
 
-    if (trigger == kLGFanTriggerHotkeyFnF9) {
-        // Fn+F9 (0x0F020000): directly cycle Cooling Mode for current Performance Mode
-        lgGramFanEnforceOnUserChange(enforceState_);
-        const uint32_t oldCool  = desiredMode_;
-        const uint32_t nextCool = lgGramFanNextMode(oldCool);
-        IOLog("LGGramFan: ACPI Fn+F9 (0x%x/0x%08x) -> cycling cooling %u -> %u (perf=%u)\n",
-              notifyCode, eventCode, oldCool, nextCool, perfMode_);
-        (void)applyCoolingModeLocked(nextCool, kLGFanTriggerHotkeyFnF9, true, true);
-        return kIOReturnSuccess;
-    }
-
     // Fn+F1 (0x0F070002 / fallbacks):
     // If an active async HUD client is connected, delegate RawFnF1 to the FIRST active client so
-    // it can inspect live Option/Shift/Control modifier keys and call CyclePerfMode or CycleMode.
+    // it can inspect live Shift modifier state (Fn+Shift+F1 -> Cooling, bare Fn+F1 -> Performance).
     if (hasActiveAsyncClientLocked() &&
         notifyFirstAsyncClientLocked(kLGFanChangeRawFnF1, kLGFanTriggerHotkeyFnF1)) {
         IOLog("LGGramFan: ACPI Fn+F1 (0x%x/0x%08x) -> delegated RawFnF1 to HUD client\n",
