@@ -619,6 +619,24 @@
 				<key>Arch</key>
 				<string>x86_64</string>
 				<key>BundlePath</key>
+				<string>LGGramFan.kext</string>
+				<key>Comment</key>
+				<string>LG gram 16Z90RS EC fan control (default Low) + Fn+F1/Fn+Q hotkey + VirtualSMC Fan</string>
+				<key>Enabled</key>
+				<true/>
+				<key>ExecutablePath</key>
+				<string>Contents/MacOS/LGGramFan</string>
+				<key>MaxKernel</key>
+				<string></string>
+				<key>MinKernel</key>
+				<string>21.0.0</string>
+				<key>PlistPath</key>
+				<string>Contents/Info.plist</string>
+			</dict>
+			<dict>
+				<key>Arch</key>
+				<string>x86_64</string>
+				<key>BundlePath</key>
 				<string>NVMeFix.kext</string>
 				<key>Comment</key>
 				<string>NVMe power management</string>
@@ -1101,7 +1119,7 @@
 				AAAAAAAAAAAAAAAAAAA=
 				</data>
 				<key>boot-args</key>
-				<string>-allow3d -disablegfxfirmware -igfxdvmt revcpu=1 alcverbs=1 -btlfxallowanyaddr -vi2c-force-polling -nodisplaysleepDC6 -nopsr -wex-lg-timing -wex-hdrleaf2 -wex-hdradapt -wex-lg-refresh -wex-ccs-fix -wex-ccs-reset -wex-aux-retry -wex-panel-wake -wex-panel-power-retry -wex-fw-lease -wex-adaptive-rps -wex-wm-fast acpi=0x01000000 -wex-d13-sleep-wells -s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixwifipm -s0ixrefclk -s0ixrtsxpm</string>
+				<string>-allow3d -disablegfxfirmware -igfxdvmt revcpu=1 alcverbs=1 -btlfxallowanyaddr -vi2c-force-polling -nodisplaysleepDC6 -nopsr -wex-lg-timing -wex-hdrleaf2 -wex-hdradapt -wex-lg-refresh -wex-ccs-fix -wex-ccs-reset -wex-aux-retry -wex-panel-wake -wex-panel-power-retry -wex-fw-lease -wex-adaptive-rps -wex-wm-fast acpi=0x01000000 -wex-d13-sleep-wells -s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixwifipm -s0ixrefclk -s0ixrtsxpm lilucpu=17</string>
 				<key>csr-active-config</key>
 				<data>
 				AwgAAA==

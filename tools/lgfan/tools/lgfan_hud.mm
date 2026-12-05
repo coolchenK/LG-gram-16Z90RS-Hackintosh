@@ -1,0 +1,1673 @@
+#import <Cocoa/Cocoa.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <IOKit/IOKitLib.h>
+#import <QuartzCore/QuartzCore.h>
+#include <Carbon/Carbon.h>
+
+#include "LGGramFanShared.hpp"
+#include "lgfan_common.hpp"
+
+#include <cmath>
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <functional>
+#include <string>
+
+static constexpr CGFloat kHudWidth        = 410.0;
+static constexpr CGFloat kHudHeight       = 164.0;
+static constexpr CGFloat kHudCornerRadius = 22.0;
+static constexpr NSTimeInterval kHudDefaultDuration = 2.4;
+static constexpr NSTimeInterval kHudShowAnimDuration = 0.14;
+static constexpr NSTimeInterval kHudFadeOutDuration  = 0.35;
+static constexpr NSTimeInterval kHudRotorSpinDuration = 0.50;
+
+namespace {
+
+struct ModeVisualSpec {
+    uint32_t mode;
+    CGFloat  r, g, b;
+    CGFloat  spinDegrees;
+    uint32_t barLevel;
+    const char *titleZh;
+    const char *badgeEn;
+    const char *subtitleZh;
+    const char *segmentLabel;
+};
+
+ModeVisualSpec specForMode(uint32_t mode) {
+    switch (mode) {
+        case kLGFanModeLow:
+            // Ice Blue #38BDF8
+            return { kLGFanModeLow, 0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0, 120.0, 1u,
+                     lgFanModeTitleZh(kLGFanModeLow), lgFanModeBadgeEn(kLGFanModeLow),
+                     lgFanModeSubtitleZh(kLGFanModeLow), "极静 Low" };
+        case kLGFanModeSilent:
+            // Emerald #34D399
+            return { kLGFanModeSilent, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 240.0, 2u,
+                     lgFanModeTitleZh(kLGFanModeSilent), lgFanModeBadgeEn(kLGFanModeSilent),
+                     lgFanModeSubtitleZh(kLGFanModeSilent), "安静 Silent" };
+        case kLGFanModeNormal:
+            // Silver White #E2E8F0
+            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 360.0, 3u,
+                     lgFanModeTitleZh(kLGFanModeNormal), lgFanModeBadgeEn(kLGFanModeNormal),
+                     lgFanModeSubtitleZh(kLGFanModeNormal), "标准 Normal" };
+        case kLGFanModeHigh:
+            // Vibrant Orange #FB923C
+            return { kLGFanModeHigh, 0xFB / 255.0, 0x92 / 255.0, 0x3C / 255.0, 540.0, 4u,
+                     lgFanModeTitleZh(kLGFanModeHigh), lgFanModeBadgeEn(kLGFanModeHigh),
+                     lgFanModeSubtitleZh(kLGFanModeHigh), "性能 High" };
+        default:
+            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 240.0, 1u,
+                     lgFanModeTitleZh(mode), lgFanModeBadgeEn(mode),
+                     lgFanModeSubtitleZh(mode), "未知" };
+    }
+}
+
+NSColor *srgbColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
+    return [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+}
+
+// ============================================================================
+// Event-driven IOKit Driver Bridge (0% idle CPU, 0 idle wakeups/s)
+// ============================================================================
+
+class LGFanDriverBridge {
+public:
+    using EventCallback      = std::function<void(const LGGramFanAsyncEvent &)>;
+    using ConnectionCallback = std::function<void(bool connected)>;
+
+    LGFanDriverBridge(EventCallback eventCb, ConnectionCallback connCb)
+        : callback_(std::move(eventCb)), connCallback_(std::move(connCb)) {}
+    ~LGFanDriverBridge() { stop(); }
+
+    LGFanDriverBridge(const LGFanDriverBridge &) = delete;
+    LGFanDriverBridge &operator=(const LGFanDriverBridge &) = delete;
+
+    bool isConnected() const { return conn_ != IO_OBJECT_NULL; }
+
+    bool getDiag(LGGramFanDiag &diag) const {
+        if (conn_ == IO_OBJECT_NULL) {
+            return false;
+        }
+        std::memset(&diag, 0, sizeof(diag));
+        size_t outSize = sizeof(diag);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdGetDiag,
+            nullptr, 0,
+            nullptr, 0,
+            nullptr, nullptr,
+            &diag, &outSize);
+        return (kr == KERN_SUCCESS && outSize == sizeof(LGGramFanDiag));
+    }
+
+    bool cycleMode(bool notifyHud, uint32_t triggerSource, LGGramFanStatus *outStatus = nullptr) const {
+        if (conn_ == IO_OBJECT_NULL) {
+            return false;
+        }
+        LGGramFanStatus st{};
+        uint64_t inScalars[2] = {
+            notifyHud ? 1ULL : 0ULL,
+            static_cast<uint64_t>(triggerSource)
+        };
+        size_t outSize = sizeof(st);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdCycleMode,
+            inScalars, 2,
+            nullptr, 0,
+            nullptr, nullptr,
+            &st, &outSize);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] CycleMode(trigger=%u) failed: 0x%08x\n",
+                         triggerSource, static_cast<unsigned int>(kr));
+            std::fflush(stderr);
+            return false;
+        }
+        if (outStatus && outSize == sizeof(LGGramFanStatus)) {
+            *outStatus = st;
+        }
+        return true;
+    }
+
+    bool start() {
+        stop();
+
+        notifyPort_ = IONotificationPortCreate(kIOMainPortDefault);
+        if (!notifyPort_) {
+            std::fprintf(stderr, "[lgfan-hud] Failed to create IONotificationPort\n");
+            return false;
+        }
+
+        runLoopSource_ = IONotificationPortGetRunLoopSource(notifyPort_);
+        if (!runLoopSource_) {
+            IONotificationPortDestroy(notifyPort_);
+            notifyPort_ = nullptr;
+            return false;
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource_, kCFRunLoopCommonModes);
+
+        // 1) Monitor service arrival (also connects immediately if already loaded)
+        CFMutableDictionaryRef matchArrive = IOServiceMatching(LGGRAM_FAN_SERVICE_NAME);
+        if (!matchArrive) {
+            stop();
+            return false;
+        }
+        kern_return_t kr = IOServiceAddMatchingNotification(
+            notifyPort_,
+            kIOFirstMatchNotification,
+            matchArrive,
+            &LGFanDriverBridge::onFirstMatch,
+            this,
+            &firstMatchIter_);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] Failed to register kIOFirstMatchNotification: 0x%08x\n",
+                         static_cast<unsigned int>(kr));
+            stop();
+            return false;
+        }
+        // Must drain iterator immediately to arm future notifications
+        onFirstMatch(this, firstMatchIter_);
+
+        // 2) Monitor service termination so we clean up if kext unloads
+        CFMutableDictionaryRef matchTerm = IOServiceMatching(LGGRAM_FAN_SERVICE_NAME);
+        if (!matchTerm) {
+            stop();
+            return false;
+        }
+        kr = IOServiceAddMatchingNotification(
+            notifyPort_,
+            kIOTerminatedNotification,
+            matchTerm,
+            &LGFanDriverBridge::onTerminated,
+            this,
+            &terminatedIter_);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] Failed to register kIOTerminatedNotification: 0x%08x\n",
+                         static_cast<unsigned int>(kr));
+            stop();
+            return false;
+        }
+        onTerminated(this, terminatedIter_);
+
+        return true;
+    }
+
+    void stop() {
+        disconnect(false);
+
+        if (firstMatchIter_ != IO_OBJECT_NULL) {
+            IOObjectRelease(firstMatchIter_);
+            firstMatchIter_ = IO_OBJECT_NULL;
+        }
+        if (terminatedIter_ != IO_OBJECT_NULL) {
+            IOObjectRelease(terminatedIter_);
+            terminatedIter_ = IO_OBJECT_NULL;
+        }
+        if (runLoopSource_) {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource_, kCFRunLoopCommonModes);
+            runLoopSource_ = nullptr;
+        }
+        if (notifyPort_) {
+            IONotificationPortDestroy(notifyPort_);
+            notifyPort_ = nullptr;
+        }
+    }
+
+private:
+    static void onFirstMatch(void *refcon, io_iterator_t iter) {
+        auto *self = static_cast<LGFanDriverBridge *>(refcon);
+        io_service_t service = IO_OBJECT_NULL;
+        while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+            if (self && self->conn_ == IO_OBJECT_NULL) {
+                self->connectToService(service);
+            }
+            IOObjectRelease(service);
+        }
+    }
+
+    static void onTerminated(void *refcon, io_iterator_t iter) {
+        auto *self = static_cast<LGFanDriverBridge *>(refcon);
+        io_service_t service = IO_OBJECT_NULL;
+        bool hadAny = false;
+        while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+            hadAny = true;
+            IOObjectRelease(service);
+        }
+        if (self && hadAny) {
+            std::fprintf(stderr, "[lgfan-hud] %s terminated; disconnecting async client\n",
+                         LGGRAM_FAN_SERVICE_NAME);
+            std::fflush(stderr);
+            self->disconnect(true);
+        }
+    }
+
+    static void onAsyncCallback(void *refcon, IOReturn result, void **args, uint32_t numArgs) {
+        auto *self = static_cast<LGFanDriverBridge *>(refcon);
+        if (!self || result != kIOReturnSuccess || !args || numArgs == 0) {
+            return;
+        }
+
+        uint64_t rawArgs[kLGFanAsyncArgCount] = {};
+        uint32_t count = (numArgs < kLGFanAsyncArgCount) ? numArgs : kLGFanAsyncArgCount;
+        for (uint32_t i = 0; i < count; ++i) {
+            rawArgs[i] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(args[i]));
+        }
+
+        LGGramFanAsyncEvent ev = lgFanUnpackAsyncArgs(rawArgs, count);
+        if (self->callback_) {
+            self->callback_(ev);
+        }
+    }
+
+    void connectToService(io_service_t service) {
+        kern_return_t kr = IOServiceOpen(service, mach_task_self(), 0, &conn_);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] IOServiceOpen(%s) failed: 0x%08x\n",
+                         LGGRAM_FAN_SERVICE_NAME, static_cast<unsigned int>(kr));
+            conn_ = IO_OBJECT_NULL;
+            return;
+        }
+
+        io_user_reference_t asyncRef[kOSAsyncRef64Count] = {};
+        asyncRef[kIOAsyncCalloutFuncIndex] =
+            reinterpret_cast<io_user_reference_t>(
+                static_cast<IOAsyncCallback>(&LGFanDriverBridge::onAsyncCallback));
+        asyncRef[kIOAsyncCalloutRefconIndex] =
+            reinterpret_cast<io_user_reference_t>(this);
+
+        kr = IOConnectCallAsyncScalarMethod(
+            conn_,
+            kLGFanCmdRegisterAsync,
+            IONotificationPortGetMachPort(notifyPort_),
+            asyncRef,
+            kOSAsyncRef64Count,
+            nullptr, 0,
+            nullptr, nullptr);
+        if (kr != KERN_SUCCESS) {
+            std::fprintf(stderr, "[lgfan-hud] RegisterAsync failed: 0x%08x\n",
+                         static_cast<unsigned int>(kr));
+            IOServiceClose(conn_);
+            conn_ = IO_OBJECT_NULL;
+            return;
+        }
+
+        std::fprintf(stderr, "[lgfan-hud] Connected to %s and registered async HUD notifications\n",
+                     LGGRAM_FAN_SERVICE_NAME);
+        std::fflush(stderr);
+
+        if (connCallback_) {
+            connCallback_(true);
+        }
+    }
+
+    void disconnect(bool notify) {
+        bool wasConnected = (conn_ != IO_OBJECT_NULL);
+        if (wasConnected) {
+            // Best-effort unregister before closing user client
+            (void)IOConnectCallScalarMethod(
+                conn_, kLGFanCmdUnregisterAsync, nullptr, 0, nullptr, nullptr);
+            IOServiceClose(conn_);
+            conn_ = IO_OBJECT_NULL;
+        }
+        if (notify && wasConnected && connCallback_) {
+            connCallback_(false);
+        }
+    }
+
+    EventCallback callback_;
+    ConnectionCallback connCallback_;
+    IONotificationPortRef notifyPort_ = nullptr;
+    CFRunLoopSourceRef runLoopSource_ = nullptr;
+    io_iterator_t firstMatchIter_     = IO_OBJECT_NULL;
+    io_iterator_t terminatedIter_     = IO_OBJECT_NULL;
+    io_connect_t  conn_               = IO_OBJECT_NULL;
+};
+
+// ============================================================================
+// Zero-TCC, Zero-Polling Carbon Global Hotkey Handler for kVK_F1 (122)
+// ============================================================================
+
+class LGFanCarbonF1HotKey {
+public:
+    using TriggerCallback = std::function<void()>;
+
+    static constexpr OSType   kHotKeySignature = 'LGFN';
+    static constexpr UInt32   kHotKeyIdF1      = 1u;
+    static constexpr uint64_t kDebounceNs      = 250ULL * 1000000ULL; // 250 ms
+
+    explicit LGFanCarbonF1HotKey(TriggerCallback cb) : callback_(std::move(cb)) {}
+    ~LGFanCarbonF1HotKey() { shutdown(); }
+
+    LGFanCarbonF1HotKey(const LGFanCarbonF1HotKey &) = delete;
+    LGFanCarbonF1HotKey &operator=(const LGFanCarbonF1HotKey &) = delete;
+
+    bool ensureHandlerInstalled() {
+        if (handlerRef_) {
+            return true;
+        }
+        EventTypeSpec spec{};
+        spec.eventClass = kEventClassKeyboard;
+        spec.eventKind  = kEventHotKeyPressed;
+
+        OSStatus st = InstallApplicationEventHandler(
+            &LGFanCarbonF1HotKey::onHotKeyPressed,
+            1,
+            &spec,
+            this,
+            &handlerRef_);
+        if (st != noErr) {
+            std::fprintf(stderr, "[lgfan-hud] InstallApplicationEventHandler failed: %d\n",
+                         static_cast<int>(st));
+            std::fflush(stderr);
+            handlerRef_ = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    bool setRegistered(bool wantRegistered, const char *reason) {
+        if (wantRegistered == (hotKeyRef_ != nullptr)) {
+            return true;
+        }
+        if (wantRegistered) {
+            if (!ensureHandlerInstalled()) {
+                return false;
+            }
+            EventHotKeyID hkId{};
+            hkId.signature = kHotKeySignature;
+            hkId.id        = kHotKeyIdF1;
+
+            OSStatus st = RegisterEventHotKey(
+                static_cast<UInt32>(kVK_F1), // 122: when EC FNLK=1, Fn+F1 sends bare kVK_F1
+                0u,                          // no modifiers
+                hkId,
+                GetApplicationEventTarget(),
+                0u,
+                &hotKeyRef_);
+            if (st != noErr) {
+                std::fprintf(stderr, "[lgfan-hud] RegisterEventHotKey(kVK_F1) failed: %d\n",
+                             static_cast<int>(st));
+                std::fflush(stderr);
+                hotKeyRef_ = nullptr;
+                return false;
+            }
+            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey REGISTERED (kVK_F1=122, reason=%s)\n",
+                         reason ? reason : "policy");
+            std::fflush(stderr);
+            return true;
+        }
+
+        if (hotKeyRef_) {
+            UnregisterEventHotKey(hotKeyRef_);
+            hotKeyRef_ = nullptr;
+            std::fprintf(stderr, "[lgfan-hud] Carbon F1 hotkey UNREGISTERED (reason=%s)\n",
+                         reason ? reason : "policy");
+            std::fflush(stderr);
+        }
+        return true;
+    }
+
+    bool isRegistered() const { return hotKeyRef_ != nullptr; }
+
+    void shutdown() {
+        setRegistered(false, "shutdown");
+        if (handlerRef_) {
+            RemoveEventHandler(handlerRef_);
+            handlerRef_ = nullptr;
+        }
+    }
+
+private:
+    static OSStatus onHotKeyPressed(EventHandlerCallRef /*nextHandler*/,
+                                    EventRef theEvent,
+                                    void *userData) {
+        auto *self = static_cast<LGFanCarbonF1HotKey *>(userData);
+        if (!self || !theEvent) {
+            return eventNotHandledErr;
+        }
+
+        EventHotKeyID hkId{};
+        OSStatus st = GetEventParameter(
+            theEvent,
+            kEventParamDirectObject,
+            typeEventHotKeyID,
+            nullptr,
+            sizeof(hkId),
+            nullptr,
+            &hkId);
+        if (st != noErr || hkId.signature != kHotKeySignature || hkId.id != kHotKeyIdF1) {
+            return eventNotHandledErr;
+        }
+
+        uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (self->lastFireNs_ != 0 && (nowNs - self->lastFireNs_) < kDebounceNs) {
+            return noErr;
+        }
+        self->lastFireNs_ = nowNs;
+
+        if (self->callback_) {
+            self->callback_();
+        }
+        return noErr;
+    }
+
+    TriggerCallback callback_;
+    EventHandlerRef handlerRef_ = nullptr;
+    EventHotKeyRef  hotKeyRef_  = nullptr;
+    uint64_t        lastFireNs_ = 0;
+};
+
+uint32_t readF1HotkeyModePreference() {
+    uint32_t mode = kLGFanF1ModeAuto;
+    CFStringRef domain = CFStringCreateWithCString(
+        kCFAllocatorDefault, kLGFanHudPrefsDomain, kCFStringEncodingUTF8);
+    CFStringRef key = CFStringCreateWithCString(
+        kCFAllocatorDefault, kLGFanPrefKeyF1HotkeyMode, kCFStringEncodingUTF8);
+    if (domain && key) {
+        CFPreferencesAppSynchronize(domain);
+        CFPropertyListRef val = CFPreferencesCopyAppValue(key, domain);
+        if (val) {
+            if (CFGetTypeID(val) == CFStringGetTypeID()) {
+                char buf[64] = {};
+                if (CFStringGetCString(static_cast<CFStringRef>(val),
+                                       buf, sizeof(buf), kCFStringEncodingUTF8)) {
+                    uint32_t parsed = kLGFanF1ModeAuto;
+                    if (lgFanParseF1HotkeyMode(buf, parsed)) {
+                        mode = parsed;
+                    }
+                }
+            }
+            CFRelease(val);
+        }
+    }
+    if (key) {
+        CFRelease(key);
+    }
+    if (domain) {
+        CFRelease(domain);
+    }
+    return mode;
+}
+
+} // namespace
+
+// ============================================================================
+// Custom CoreGraphics Sculpted 4-Blade Fan Rotor Layer (Retina Vector)
+// ============================================================================
+
+@interface LGFanRotorLayer : CALayer
+@property (nonatomic, assign) CGFloat accentR;
+@property (nonatomic, assign) CGFloat accentG;
+@property (nonatomic, assign) CGFloat accentB;
+@end
+
+@implementation LGFanRotorLayer
+
+- (void)drawInContext:(CGContextRef)ctx {
+    const CGRect b = self.bounds;
+    const CGFloat cx = CGRectGetMidX(b);
+    const CGFloat cy = CGRectGetMidY(b);
+
+    CGContextSaveGState(ctx);
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetShouldAntialias(ctx, true);
+
+    // Subtle outer shroud ring
+    CGContextSetRGBStrokeColor(ctx, self.accentR, self.accentG, self.accentB, 0.30);
+    CGContextSetLineWidth(ctx, 1.25);
+    CGContextAddArc(ctx, cx, cy, 21.5, 0.0, M_PI * 2.0, 0);
+    CGContextStrokePath(ctx);
+
+    // Sculpted 4-blade swept aerodynamic fan blades
+    for (int i = 0; i < 4; ++i) {
+        CGContextSaveGState(ctx);
+        CGContextTranslateCTM(ctx, cx, cy);
+        CGContextRotateCTM(ctx, static_cast<CGFloat>(i) * static_cast<CGFloat>(M_PI_2));
+
+        CGMutablePathRef blade = CGPathCreateMutable();
+        CGPathMoveToPoint(blade, nullptr, 1.0, 4.6);
+        CGPathAddCurveToPoint(blade, nullptr, 5.6, 6.0, 11.8, 9.2, 13.8, 13.8);
+        CGPathAddCurveToPoint(blade, nullptr, 13.2, 18.0, 7.6, 20.2, 2.4, 19.5);
+        CGPathAddCurveToPoint(blade, nullptr, -2.6, 16.0, -4.6, 10.0, -3.2, 4.4);
+        CGPathCloseSubpath(blade);
+
+        CGContextAddPath(ctx, blade);
+        CGContextSetRGBFillColor(ctx, self.accentR, self.accentG, self.accentB, 0.94);
+        CGContextFillPath(ctx);
+
+        // Crisp subtle edge highlight for depth on dark HUD
+        CGContextAddPath(ctx, blade);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.22);
+        CGContextSetLineWidth(ctx, 0.65);
+        CGContextStrokePath(ctx);
+
+        CGPathRelease(blade);
+        CGContextRestoreGState(ctx);
+    }
+
+    // Central hub backing
+    CGContextSetRGBFillColor(ctx, 0.06, 0.09, 0.15, 0.96);
+    CGContextAddArc(ctx, cx, cy, 6.4, 0.0, M_PI * 2.0, 0);
+    CGContextFillPath(ctx);
+
+    // Central hub accent ring
+    CGContextSetRGBStrokeColor(ctx, self.accentR, self.accentG, self.accentB, 0.95);
+    CGContextSetLineWidth(ctx, 1.6);
+    CGContextAddArc(ctx, cx, cy, 5.6, 0.0, M_PI * 2.0, 0);
+    CGContextStrokePath(ctx);
+
+    // Central luminous hub dot
+    CGContextSetRGBFillColor(ctx,
+                             0.45 + 0.55 * self.accentR,
+                             0.45 + 0.55 * self.accentG,
+                             0.45 + 0.55 * self.accentB,
+                             0.98);
+    CGContextAddArc(ctx, cx, cy, 2.2, 0.0, M_PI * 2.0, 0);
+    CGContextFillPath(ctx);
+
+    CGContextRestoreGState(ctx);
+}
+
+@end
+
+// ============================================================================
+// Left Circular Icon Badge (68 x 68 pt) hosting LGFanRotorLayer
+// ============================================================================
+
+@interface LGFanBadgeView : NSView {
+    LGFanRotorLayer *_rotorLayer;
+    CGFloat _accentR;
+    CGFloat _accentG;
+    CGFloat _accentB;
+}
+- (void)applyAccentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b spinDegrees:(CGFloat)deg;
+@end
+
+@implementation LGFanBadgeView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        _accentR = 0.22;
+        _accentG = 0.74;
+        _accentB = 0.97;
+
+        _rotorLayer = [LGFanRotorLayer layer];
+        _rotorLayer.bounds = CGRectMake(0.0, 0.0, 48.0, 48.0);
+        _rotorLayer.anchorPoint = CGPointMake(0.5, 0.5);
+        _rotorLayer.position = CGPointMake(NSMidX(self.bounds), NSMidY(self.bounds));
+        _rotorLayer.contentsScale = NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 2.0;
+        _rotorLayer.needsDisplayOnBoundsChange = NO;
+        [self.layer addSublayer:_rotorLayer];
+    }
+    return self;
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    CGFloat scale = self.window ? self.window.backingScaleFactor : 2.0;
+    if (scale < 1.0) {
+        scale = 2.0;
+    }
+    _rotorLayer.contentsScale = scale;
+    [_rotorLayer setNeedsDisplay];
+}
+
+- (void)applyAccentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b spinDegrees:(CGFloat)deg {
+    _accentR = r;
+    _accentG = g;
+    _accentB = b;
+
+    _rotorLayer.accentR = r;
+    _rotorLayer.accentG = g;
+    _rotorLayer.accentB = b;
+    [_rotorLayer setNeedsDisplay];
+
+    // Smooth ease-out clockwise spin; removedOnCompletion=YES guarantees 0% GPU/CPU once finished
+    [_rotorLayer removeAnimationForKey:@"lgFanRotorSpin"];
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @(0.0);
+    spin.toValue = @(-deg * M_PI / 180.0);
+    spin.duration = kHudRotorSpinDuration;
+    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    spin.removedOnCompletion = YES;
+    spin.fillMode = kCAFillModeRemoved;
+    [_rotorLayer addAnimation:spin forKey:@"lgFanRotorSpin"];
+
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect inset = NSInsetRect(self.bounds, 1.5, 1.5);
+    NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:inset];
+
+    // Soft accent-tinted circle backdrop
+    [srgbColor(_accentR, _accentG, _accentB, 0.16) setFill];
+    [circle fill];
+
+    // Crisp luminous ring stroke
+    [srgbColor(_accentR, _accentG, _accentB, 0.56) setStroke];
+    circle.lineWidth = 1.5;
+    [circle stroke];
+}
+
+@end
+
+// ============================================================================
+// Ambient Glow + Crisp 1.5 pt Rounded Border Overlay
+// ============================================================================
+
+@interface LGFanChromeOverlayView : NSView {
+    CGFloat _accentR;
+    CGFloat _accentG;
+    CGFloat _accentB;
+}
+- (void)setAccentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b;
+@end
+
+@implementation LGFanChromeOverlayView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _accentR = 0.22;
+        _accentG = 0.74;
+        _accentB = 0.97;
+    }
+    return self;
+}
+
+- (void)setAccentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b {
+    _accentR = r;
+    _accentG = g;
+    _accentB = b;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    if (!ctx) {
+        return;
+    }
+
+    // Subtle radial ambient glow behind the left fan badge
+    CGContextSaveGState(ctx);
+    NSBezierPath *clipPath = [NSBezierPath bezierPathWithRoundedRect:self.bounds
+                                                             xRadius:kHudCornerRadius
+                                                             yRadius:kHudCornerRadius];
+    [clipPath addClip];
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (cs) {
+        const CGFloat comps[8] = {
+            _accentR, _accentG, _accentB, 0.16,
+            _accentR, _accentG, _accentB, 0.00
+        };
+        const CGFloat locs[2] = { 0.0, 1.0 };
+        CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
+        if (grad) {
+            CGPoint glowCenter = CGPointMake(56.0, 104.0);
+            CGContextDrawRadialGradient(ctx, grad, glowCenter, 4.0, glowCenter, 130.0, 0);
+            CGGradientRelease(grad);
+        }
+        CGColorSpaceRelease(cs);
+    }
+
+    // Subtle horizontal divider above the 4-segment bar
+    [srgbColor(1.0, 1.0, 1.0, 0.11) setFill];
+    NSRectFillUsingOperation(NSMakeRect(20.0, 54.0, NSWidth(self.bounds) - 40.0, 0.75),
+                             NSCompositingOperationSourceOver);
+    CGContextRestoreGState(ctx);
+
+    // Crisp 1.5 pt accent-tinted glowing border
+    NSRect borderRect = NSInsetRect(self.bounds, 0.75, 0.75);
+    NSBezierPath *borderPath = [NSBezierPath bezierPathWithRoundedRect:borderRect
+                                                               xRadius:kHudCornerRadius - 0.75
+                                                               yRadius:kHudCornerRadius - 0.75];
+    borderPath.lineWidth = 1.5;
+    [srgbColor(_accentR, _accentG, _accentB, 0.65) setStroke];
+    [borderPath stroke];
+}
+
+@end
+
+// ============================================================================
+// Compact 4-Bar Fan Speed Hint Indicator
+// ============================================================================
+
+@interface LGFanLevelBarsView : NSView {
+    uint32_t _level;
+    CGFloat _accentR;
+    CGFloat _accentG;
+    CGFloat _accentB;
+}
+- (void)setLevel:(uint32_t)level r:(CGFloat)r g:(CGFloat)g b:(CGFloat)b;
+@end
+
+@implementation LGFanLevelBarsView
+
+- (void)setLevel:(uint32_t)level r:(CGFloat)r g:(CGFloat)g b:(CGFloat)b {
+    _level = level;
+    _accentR = r;
+    _accentG = g;
+    _accentB = b;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    const CGFloat barW = 3.5;
+    const CGFloat gap  = 2.5;
+    const CGFloat heights[4] = { 5.0, 8.0, 11.0, 14.0 };
+    for (uint32_t i = 0; i < 4; ++i) {
+        CGFloat x = static_cast<CGFloat>(i) * (barW + gap);
+        NSRect r = NSMakeRect(x, 1.0, barW, heights[i]);
+        NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:1.5 yRadius:1.5];
+        if (i < _level) {
+            [srgbColor(_accentR, _accentG, _accentB, 0.96) setFill];
+        } else {
+            [srgbColor(1.0, 1.0, 1.0, 0.18) setFill];
+        }
+        [p fill];
+    }
+}
+
+@end
+
+// ============================================================================
+// Bottom 4-Segment Cooling Mode Pill Bar
+// ============================================================================
+
+@interface LGFanSegmentItemView : NSView {
+    NSTextField *_label;
+    BOOL _active;
+    CGFloat _accentR;
+    CGFloat _accentG;
+    CGFloat _accentB;
+}
+@property (nonatomic, assign, readonly) uint32_t modeValue;
+- (instancetype)initWithFrame:(NSRect)frameRect mode:(uint32_t)mode title:(NSString *)title;
+- (void)setActive:(BOOL)active accentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b;
+@end
+
+@implementation LGFanSegmentItemView
+
+- (instancetype)initWithFrame:(NSRect)frameRect mode:(uint32_t)mode title:(NSString *)title {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _modeValue = mode;
+        _label = [NSTextField labelWithString:title];
+        _label.alignment = NSTextAlignmentCenter;
+        _label.lineBreakMode = NSLineBreakByTruncatingTail;
+        _label.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+        _label.frame = NSMakeRect(2.0, 8.0, NSWidth(frameRect) - 4.0, 16.0);
+        [self addSubview:_label];
+    }
+    return self;
+}
+
+- (void)setActive:(BOOL)active accentR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b {
+    _active = active;
+    _accentR = r;
+    _accentG = g;
+    _accentB = b;
+
+    if (active) {
+        _label.font = [NSFont systemFontOfSize:11.2 weight:NSFontWeightBold];
+        _label.textColor = srgbColor(0.05, 0.08, 0.14, 0.98);
+    } else {
+        _label.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+        _label.textColor = srgbColor(1.0, 1.0, 1.0, 0.62);
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect inset = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:inset xRadius:10.0 yRadius:10.0];
+    if (_active) {
+        [srgbColor(_accentR, _accentG, _accentB, 0.96) setFill];
+        [pill fill];
+        [srgbColor(1.0, 1.0, 1.0, 0.30) setStroke];
+        pill.lineWidth = 0.75;
+        [pill stroke];
+    } else {
+        [srgbColor(1.0, 1.0, 1.0, 0.07) setFill];
+        [pill fill];
+        [srgbColor(1.0, 1.0, 1.0, 0.12) setStroke];
+        pill.lineWidth = 0.75;
+        [pill stroke];
+    }
+}
+
+@end
+
+// ============================================================================
+// Rounded Pill Badge Label (for Mode Badge + Trigger Pill)
+// ============================================================================
+
+@interface LGFanPillView : NSView {
+    NSTextField *_label;
+    NSColor *_fillColor;
+    NSColor *_borderColor;
+    CGFloat _cornerRadius;
+}
+- (instancetype)initWithFontSize:(CGFloat)fontSize weight:(NSFontWeight)weight cornerRadius:(CGFloat)radius;
+- (CGFloat)updateText:(NSString *)text
+            textColor:(NSColor *)textColor
+            fillColor:(NSColor *)fillColor
+          borderColor:(NSColor *)borderColor
+           horizontal:(CGFloat)hPad
+               height:(CGFloat)height;
+@end
+
+@implementation LGFanPillView
+
+- (instancetype)initWithFontSize:(CGFloat)fontSize weight:(NSFontWeight)weight cornerRadius:(CGFloat)radius {
+    self = [super initWithFrame:NSMakeRect(0.0, 0.0, 40.0, 18.0)];
+    if (self) {
+        _cornerRadius = radius;
+        _label = [NSTextField labelWithString:@""];
+        _label.alignment = NSTextAlignmentCenter;
+        _label.font = [NSFont systemFontOfSize:fontSize weight:weight];
+        [self addSubview:_label];
+    }
+    return self;
+}
+
+- (CGFloat)updateText:(NSString *)text
+            textColor:(NSColor *)textColor
+            fillColor:(NSColor *)fillColor
+          borderColor:(NSColor *)borderColor
+           horizontal:(CGFloat)hPad
+               height:(CGFloat)height {
+    _label.stringValue = text ? text : @"";
+    _label.textColor = textColor;
+    _fillColor = fillColor;
+    _borderColor = borderColor;
+
+    [_label sizeToFit];
+    CGSize ts = _label.frame.size;
+    CGFloat totalW = std::ceil(ts.width) + hPad * 2.0;
+    CGFloat labelY = std::floor((height - ts.height) * 0.5);
+    _label.frame = NSMakeRect(hPad, labelY, std::ceil(ts.width), std::ceil(ts.height));
+
+    NSRect f = self.frame;
+    f.size = NSMakeSize(totalW, height);
+    self.frame = f;
+    [self setNeedsDisplay:YES];
+    return totalW;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect inset = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:inset
+                                                         xRadius:_cornerRadius
+                                                         yRadius:_cornerRadius];
+    if (_fillColor) {
+        [_fillColor setFill];
+        [path fill];
+    }
+    if (_borderColor) {
+        [_borderColor setStroke];
+        path.lineWidth = 0.85;
+        [path stroke];
+    }
+}
+
+@end
+
+// ============================================================================
+// Non-Activating Borderless Floating HUD Panel
+// ============================================================================
+
+@interface LGFanHUDPanel : NSPanel
+@end
+
+@implementation LGFanHUDPanel
+
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+
+- (BOOL)canBecomeMainWindow {
+    return NO;
+}
+
+@end
+
+// ============================================================================
+// HUD Presentation Controller
+// ============================================================================
+
+@interface LGFanHUDController : NSObject {
+    LGFanHUDPanel *_panel;
+    NSView *_cardContainer;
+    NSVisualEffectView *_effectView;
+    LGFanChromeOverlayView *_chromeOverlay;
+    LGFanBadgeView *_badgeView;
+
+    NSTextField *_eyebrowLabel;
+    LGFanPillView *_triggerPill;
+    LGFanLevelBarsView *_levelBars;
+
+    NSTextField *_titleLabel;
+    LGFanPillView *_modeBadgePill;
+
+    NSTextField *_subtitleLabel;
+    NSTextField *_telemetryLabel;
+
+    NSArray<LGFanSegmentItemView *> *_segments;
+
+    NSTimer *_dismissTimer;
+    BOOL _isVisible;
+    BOOL _isFadingOut;
+    uint64_t _presentationToken;
+    NSTimeInterval _displayDuration;
+    BOOL _exitOnDismiss;
+}
+
+- (instancetype)initWithDuration:(NSTimeInterval)duration exitOnDismiss:(BOOL)exitOnDismiss;
+- (void)showWithEvent:(const LGGramFanAsyncEvent &)event;
+- (void)hideImmediately;
+
+@end
+
+@implementation LGFanHUDController
+
+- (instancetype)initWithDuration:(NSTimeInterval)duration exitOnDismiss:(BOOL)exitOnDismiss {
+    self = [super init];
+    if (self) {
+        _displayDuration = (duration > 0.2) ? duration : kHudDefaultDuration;
+        _exitOnDismiss = exitOnDismiss;
+        [self buildPanel];
+    }
+    return self;
+}
+
+- (void)buildPanel {
+    NSRect frame = NSMakeRect(0.0, 0.0, kHudWidth, kHudHeight);
+    _panel = [[LGFanHUDPanel alloc] initWithContentRect:frame
+                                              styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    _panel.opaque = NO;
+    _panel.backgroundColor = [NSColor clearColor];
+    _panel.hasShadow = YES;
+    _panel.ignoresMouseEvents = YES;
+    _panel.hidesOnDeactivate = NO;
+    _panel.releasedWhenClosed = NO;
+    _panel.movable = NO;
+    _panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    _panel.level = static_cast<NSWindowLevel>(CGWindowLevelForKey(kCGOverlayWindowLevelKey));
+    _panel.collectionBehavior = (NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                 NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                 NSWindowCollectionBehaviorStationary |
+                                 NSWindowCollectionBehaviorIgnoresCycle);
+
+    NSView *root = [[NSView alloc] initWithFrame:frame];
+    root.wantsLayer = YES;
+    _panel.contentView = root;
+
+    _cardContainer = [[NSView alloc] initWithFrame:frame];
+    _cardContainer.wantsLayer = YES;
+    [root addSubview:_cardContainer];
+
+    _effectView = [[NSVisualEffectView alloc] initWithFrame:frame];
+    _effectView.material = NSVisualEffectMaterialHUDWindow;
+    _effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    _effectView.state = NSVisualEffectStateActive;
+    _effectView.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    _effectView.wantsLayer = YES;
+    _effectView.layer.cornerRadius = kHudCornerRadius;
+    _effectView.layer.masksToBounds = YES;
+    [_cardContainer addSubview:_effectView];
+
+    // Ambient glow + divider + 1.5pt glowing accent border
+    _chromeOverlay = [[LGFanChromeOverlayView alloc] initWithFrame:frame];
+    [_effectView addSubview:_chromeOverlay];
+
+    // Left 68 x 68 circular icon badge
+    _badgeView = [[LGFanBadgeView alloc] initWithFrame:NSMakeRect(22.0, 70.0, 68.0, 68.0)];
+    [_effectView addSubview:_badgeView];
+
+    // Row 1: Eyebrow + 4-bar level indicator + Trigger pill
+    _eyebrowLabel = [NSTextField labelWithString:@"LG GRAM COOLING MODE"];
+    NSMutableAttributedString *eyebrowAttr = [[NSMutableAttributedString alloc]
+        initWithString:@"LG GRAM COOLING MODE"
+            attributes:@{
+                NSFontAttributeName: [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold],
+                NSForegroundColorAttributeName: srgbColor(1.0, 1.0, 1.0, 0.56),
+                NSKernAttributeName: @(1.0)
+            }];
+    _eyebrowLabel.attributedStringValue = eyebrowAttr;
+    _eyebrowLabel.frame = NSMakeRect(104.0, 132.0, 190.0, 15.0);
+    [_effectView addSubview:_eyebrowLabel];
+
+    _triggerPill = [[LGFanPillView alloc] initWithFontSize:9.5 weight:NSFontWeightBold cornerRadius:6.0];
+    [_effectView addSubview:_triggerPill];
+
+    _levelBars = [[LGFanLevelBarsView alloc] initWithFrame:NSMakeRect(368.0, 132.0, 22.0, 16.0)];
+    [_effectView addSubview:_levelBars];
+
+    // Row 2: Bold 23 pt Chinese Title + English Mode Badge Pill
+    _titleLabel = [NSTextField labelWithString:@""];
+    _titleLabel.font = [NSFont systemFontOfSize:23.0 weight:NSFontWeightBold];
+    _titleLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.98);
+    _titleLabel.frame = NSMakeRect(104.0, 99.0, 180.0, 29.0);
+    [_effectView addSubview:_titleLabel];
+
+    _modeBadgePill = [[LGFanPillView alloc] initWithFontSize:10.5 weight:NSFontWeightHeavy cornerRadius:7.0];
+    [_effectView addSubview:_modeBadgePill];
+
+    // Row 3a: Mode subtitle
+    _subtitleLabel = [NSTextField labelWithString:@""];
+    _subtitleLabel.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+    _subtitleLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.80);
+    _subtitleLabel.frame = NSMakeRect(104.0, 79.0, 286.0, 17.0);
+    [_effectView addSubview:_subtitleLabel];
+
+    // Row 3b: Monospaced-digit live telemetry
+    _telemetryLabel = [NSTextField labelWithString:@""];
+    _telemetryLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+    _telemetryLabel.textColor = srgbColor(1.0, 1.0, 1.0, 0.60);
+    _telemetryLabel.frame = NSMakeRect(104.0, 62.0, 286.0, 16.0);
+    [_effectView addSubview:_telemetryLabel];
+
+    // Bottom 4-segment mode bar: Low | Silent | Normal | High (exact hardware cycle order)
+    const uint32_t orderedModes[4] = {
+        kLGFanModeLow, kLGFanModeSilent, kLGFanModeNormal, kLGFanModeHigh
+    };
+    const CGFloat barX   = 20.0;
+    const CGFloat barY   = 13.0;
+    const CGFloat barH   = 32.0;
+    const CGFloat gap    = 6.0;
+    const CGFloat totalW = kHudWidth - barX * 2.0;
+    const CGFloat segW   = std::floor((totalW - gap * 3.0) / 4.0);
+
+    NSMutableArray<LGFanSegmentItemView *> *segArr = [NSMutableArray arrayWithCapacity:4];
+    for (int i = 0; i < 4; ++i) {
+        ModeVisualSpec sp = specForMode(orderedModes[i]);
+        CGFloat x = barX + static_cast<CGFloat>(i) * (segW + gap);
+        NSRect segFrame = NSMakeRect(x, barY, segW, barH);
+        LGFanSegmentItemView *seg = [[LGFanSegmentItemView alloc]
+            initWithFrame:segFrame
+                     mode:orderedModes[i]
+                    title:[NSString stringWithUTF8String:sp.segmentLabel]];
+        [_effectView addSubview:seg];
+        [segArr addObject:seg];
+    }
+    _segments = [segArr copy];
+}
+
+- (NSScreen *)targetScreenForCursor {
+    NSPoint mouseLoc = [NSEvent mouseLocation];
+    for (NSScreen *scr in [NSScreen screens]) {
+        if (NSPointInRect(mouseLoc, scr.frame)) {
+            return scr;
+        }
+    }
+    if ([NSScreen mainScreen]) {
+        return [NSScreen mainScreen];
+    }
+    return [NSScreen screens].firstObject;
+}
+
+- (void)positionPanelOnTargetScreen {
+    NSScreen *screen = [self targetScreenForCursor];
+    if (!screen) {
+        return;
+    }
+    NSRect frame = screen.frame;
+    NSRect visible = screen.visibleFrame;
+
+    CGFloat x = std::round(NSMinX(frame) + (NSWidth(frame) - kHudWidth) * 0.5);
+    CGFloat desiredY = std::round(NSMinY(frame) + NSHeight(frame) * 0.18 - kHudHeight * 0.5);
+    CGFloat minY = NSMinY(visible) + 22.0;
+    CGFloat maxY = NSMaxY(visible) - kHudHeight - 22.0;
+    CGFloat y = desiredY;
+    if (y < minY) {
+        y = minY;
+    }
+    if (maxY >= minY && y > maxY) {
+        y = maxY;
+    }
+
+    [_panel setFrameOrigin:NSMakePoint(x, y)];
+}
+
+- (NSString *)formatTelemetryString:(const LGGramFanAsyncEvent &)event {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:3];
+    const std::string fanSeg = lgFanFormatHudFanSegment(event.fanRpm);
+    [parts addObject:[NSString stringWithUTF8String:fanSeg.c_str()]];
+    if (event.cpuPkgTempC >= 0) {
+        [parts addObject:[NSString stringWithFormat:@"CPU %d°C", static_cast<int>(event.cpuPkgTempC)]];
+    }
+    if (event.ecTmp1C >= 0) {
+        [parts addObject:[NSString stringWithFormat:@"机身 %d°C", static_cast<int>(event.ecTmp1C)]];
+    }
+    return [parts componentsJoinedByString:@" · "];
+}
+
+- (void)applyVisualsForEvent:(const LGGramFanAsyncEvent &)event {
+    ModeVisualSpec spec = specForMode(event.mode);
+
+    [_chromeOverlay setAccentR:spec.r g:spec.g b:spec.b];
+    [_badgeView applyAccentR:spec.r g:spec.g b:spec.b spinDegrees:spec.spinDegrees];
+    [_levelBars setLevel:spec.barLevel r:spec.r g:spec.g b:spec.b];
+
+    // Trigger pill positioned neatly to the left of the 4-bar level indicator
+    NSString *triggerTag = [NSString stringWithUTF8String:lgFanTriggerHudTag(event.triggerSource)];
+    CGFloat triggerW = [_triggerPill updateText:triggerTag
+                                      textColor:srgbColor(1.0, 1.0, 1.0, 0.84)
+                                      fillColor:srgbColor(1.0, 1.0, 1.0, 0.10)
+                                    borderColor:srgbColor(1.0, 1.0, 1.0, 0.18)
+                                     horizontal:7.0
+                                         height:17.0];
+    CGFloat barsX = kHudWidth - 20.0 - 22.0;
+    _levelBars.frame = NSMakeRect(barsX, 132.0, 22.0, 16.0);
+    _triggerPill.frame = NSMakeRect(barsX - 8.0 - triggerW, 131.0, triggerW, 17.0);
+
+    // Primary Chinese title + English mode badge pill immediately to the right
+    _titleLabel.stringValue = [NSString stringWithUTF8String:spec.titleZh];
+    [_titleLabel sizeToFit];
+    NSRect titleFrame = _titleLabel.frame;
+    titleFrame.origin = NSMakePoint(104.0, 99.0);
+    _titleLabel.frame = titleFrame;
+
+    NSString *badgeText = [NSString stringWithUTF8String:spec.badgeEn];
+    CGFloat badgeW = [_modeBadgePill updateText:badgeText
+                                      textColor:srgbColor(spec.r, spec.g, spec.b, 0.98)
+                                      fillColor:srgbColor(spec.r, spec.g, spec.b, 0.20)
+                                    borderColor:srgbColor(spec.r, spec.g, spec.b, 0.65)
+                                     horizontal:9.0
+                                         height:20.0];
+    CGFloat badgeX = NSMaxX(titleFrame) + 9.0;
+    CGFloat badgeY = NSMinY(titleFrame) + std::floor((NSHeight(titleFrame) - 20.0) * 0.5) - 1.0;
+    _modeBadgePill.frame = NSMakeRect(badgeX, badgeY, badgeW, 20.0);
+
+    // Subtitle + live telemetry
+    _subtitleLabel.stringValue = [NSString stringWithUTF8String:spec.subtitleZh];
+    _telemetryLabel.stringValue = [self formatTelemetryString:event];
+
+    // Bottom 4-segment mode indicator
+    for (LGFanSegmentItemView *seg in _segments) {
+        BOOL active = (seg.modeValue == spec.mode);
+        [seg setActive:active accentR:spec.r g:spec.g b:spec.b];
+    }
+}
+
+- (void)showWithEvent:(const LGGramFanAsyncEvent &)event {
+    _presentationToken += 1;
+
+    if (_dismissTimer) {
+        [_dismissTimer invalidate];
+        _dismissTimer = nil;
+    }
+
+    [self applyVisualsForEvent:event];
+
+    if (!_isVisible) {
+        [self positionPanelOnTargetScreen];
+        _panel.alphaValue = 0.0;
+        [_panel orderFrontRegardless];
+
+        // Subtle 0.96 -> 1.00 center-anchored scale spring (zero anchorPoint interference)
+        CALayer *cardLayer = _cardContainer.layer;
+        if (cardLayer) {
+            [cardLayer removeAnimationForKey:@"lgFanHudScaleIn"];
+            CGFloat cx = kHudWidth * 0.5;
+            CGFloat cy = kHudHeight * 0.5;
+            CATransform3D startTransform = CATransform3DIdentity;
+            startTransform = CATransform3DTranslate(startTransform, cx, cy, 0.0);
+            startTransform = CATransform3DScale(startTransform, 0.96, 0.96, 1.0);
+            startTransform = CATransform3DTranslate(startTransform, -cx, -cy, 0.0);
+
+            CABasicAnimation *scaleAnim = [CABasicAnimation animationWithKeyPath:@"transform"];
+            scaleAnim.fromValue = [NSValue valueWithCATransform3D:startTransform];
+            scaleAnim.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+            scaleAnim.duration = kHudShowAnimDuration;
+            scaleAnim.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.20f :0.90f :0.30f :1.0f];
+            scaleAnim.removedOnCompletion = YES;
+            scaleAnim.fillMode = kCAFillModeRemoved;
+            [cardLayer addAnimation:scaleAnim forKey:@"lgFanHudScaleIn"];
+        }
+
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = kHudShowAnimDuration;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            self->_panel.animator.alphaValue = 1.0;
+        } completionHandler:nil];
+
+        _isVisible = YES;
+        _isFadingOut = NO;
+    } else if (_isFadingOut) {
+        // Rapid press while fading out: smoothly bring back to full opacity with zero flicker
+        _isFadingOut = NO;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.10;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            self->_panel.animator.alphaValue = 1.0;
+        } completionHandler:nil];
+    } else {
+        // Already visible: update instantaneously, zero flicker
+        _panel.alphaValue = 1.0;
+    }
+
+    // One-shot dismiss timer (destroyed when hidden -> 0 idle wakeups/s)
+    _dismissTimer = [NSTimer scheduledTimerWithTimeInterval:_displayDuration
+                                                     target:self
+                                                   selector:@selector(onDismissTimerFired:)
+                                                   userInfo:@(_presentationToken)
+                                                    repeats:NO];
+}
+
+- (void)onDismissTimerFired:(NSTimer *)timer {
+    uint64_t timerToken = [timer.userInfo unsignedLongLongValue];
+    if (timerToken != _presentationToken) {
+        return;
+    }
+    _dismissTimer = nil;
+    _isFadingOut = YES;
+
+    uint64_t expectedToken = _presentationToken;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = kHudFadeOutDuration;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        self->_panel.animator.alphaValue = 0.0;
+    } completionHandler:^{
+        if (self->_presentationToken == expectedToken) {
+            [self->_panel orderOut:nil];
+            self->_isVisible = NO;
+            self->_isFadingOut = NO;
+            if (self->_exitOnDismiss) {
+                [NSApp terminate:nil];
+            }
+        }
+    }];
+}
+
+- (void)hideImmediately {
+    _presentationToken += 1;
+    if (_dismissTimer) {
+        [_dismissTimer invalidate];
+        _dismissTimer = nil;
+    }
+    [_panel orderOut:nil];
+    _isVisible = NO;
+    _isFadingOut = NO;
+}
+
+@end
+
+// ============================================================================
+// Application Delegate (Daemon & Preview Coordinator)
+// ============================================================================
+
+@interface LGFanHudAppDelegate : NSObject <NSApplicationDelegate> {
+    LGFanHUDController *_hudController;
+    LGFanDriverBridge *_driverBridge;
+    LGFanCarbonF1HotKey *_f1HotKey;
+    dispatch_source_t _sigIntSource;
+    dispatch_source_t _sigTermSource;
+
+    BOOL _previewMode;
+    uint32_t _previewModeVal;
+    uint32_t _previewTrigger;
+    NSTimeInterval _duration;
+}
+- (instancetype)initPreview:(BOOL)isPreview
+                       mode:(uint32_t)mode
+                    trigger:(uint32_t)trigger
+                   duration:(NSTimeInterval)duration;
+- (void)reevaluateF1HotkeyForReason:(const char *)reason;
+@end
+
+@implementation LGFanHudAppDelegate
+
+- (instancetype)initPreview:(BOOL)isPreview
+                       mode:(uint32_t)mode
+                    trigger:(uint32_t)trigger
+                   duration:(NSTimeInterval)duration {
+    self = [super init];
+    if (self) {
+        _previewMode = isPreview;
+        _previewModeVal = mode;
+        _previewTrigger = trigger;
+        _duration = duration;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_f1HotKey) {
+        delete _f1HotKey;
+        _f1HotKey = nullptr;
+    }
+    if (_driverBridge) {
+        delete _driverBridge;
+        _driverBridge = nullptr;
+    }
+}
+
+- (void)installSignalHandlers {
+    std::signal(SIGINT, SIG_IGN);
+    std::signal(SIGTERM, SIG_IGN);
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_t (^makeSigSource)(int) = ^dispatch_source_t(int sig) {
+        dispatch_source_t src = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_SIGNAL, static_cast<uintptr_t>(sig), 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(src, ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf) {
+                [NSApp terminate:nil];
+            }
+        });
+        dispatch_resume(src);
+        return src;
+    };
+
+    _sigIntSource = makeSigSource(SIGINT);
+    _sigTermSource = makeSigSource(SIGTERM);
+}
+
+- (void)reevaluateF1HotkeyForReason:(const char *)reason {
+    if (!_f1HotKey) {
+        return;
+    }
+
+    uint32_t prefMode = readF1HotkeyModePreference();
+    bool connected = (_driverBridge != nullptr && _driverBridge->isConnected());
+    bool hasDiag = false;
+    uint8_t ec73Fnlk = 0;
+
+    if (prefMode == kLGFanF1ModeAuto && connected) {
+        LGGramFanDiag diag{};
+        if (_driverBridge->getDiag(diag)) {
+            hasDiag = true;
+            ec73Fnlk = diag.ec73Fnlk;
+        }
+    }
+
+    bool shouldArm = lgFanShouldRegisterF1Hotkey(prefMode, connected, hasDiag, ec73Fnlk);
+    char detail[128];
+    if (prefMode == kLGFanF1ModeAuto) {
+        std::snprintf(detail, sizeof(detail), "%s:pref=auto,conn=%d,diag=%d,fnlk=%u(0x%02X)",
+                      reason ? reason : "eval",
+                      connected ? 1 : 0,
+                      hasDiag ? 1 : 0,
+                      lgFanDecodeFnlkBit(ec73Fnlk) ? 1u : 0u,
+                      ec73Fnlk);
+    } else {
+        std::snprintf(detail, sizeof(detail), "%s:pref=%s",
+                      reason ? reason : "eval",
+                      lgFanF1HotkeyModeKey(prefMode));
+    }
+    _f1HotKey->setRegistered(shouldArm, detail);
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+
+    [self installSignalHandlers];
+    _hudController = [[LGFanHUDController alloc] initWithDuration:_duration exitOnDismiss:_previewMode];
+
+    if (_previewMode) {
+        LGGramFanAsyncEvent ev = lgFanSampleEventForMode(_previewModeVal, _previewTrigger);
+        [_hudController showWithEvent:ev];
+        return;
+    }
+
+    // 1) Subscribe to NSDistributedNotificationCenter for `lgfan osd-test` and live prefs reload
+    NSDistributedNotificationCenter *distCenter = [NSDistributedNotificationCenter defaultCenter];
+    [distCenter addObserver:self
+                   selector:@selector(onDistributedOsdNotification:)
+                       name:[NSString stringWithUTF8String:kLGFanOsdNotificationName]
+                     object:nil
+         suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+
+    [distCenter addObserver:self
+                   selector:@selector(onReloadPrefsNotification:)
+                       name:[NSString stringWithUTF8String:kLGFanReloadPrefsNotificationName]
+                     object:nil
+         suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+
+    // Re-evaluate EC FNLK on system wake (event-driven, zero idle wakeups)
+    [[[NSWorkspace sharedWorkspace] notificationCenter]
+        addObserver:self
+           selector:@selector(onSystemDidWake:)
+               name:NSWorkspaceDidWakeNotification
+             object:nil];
+
+    // 2) Zero-TCC Carbon global F1 hotkey handler (debounced 250 ms)
+    __weak typeof(self) weakSelf = self;
+    _f1HotKey = new LGFanCarbonF1HotKey([weakSelf]() {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_driverBridge) {
+            return;
+        }
+        // Trigger kLGFanCmdCycleMode with notifyHud=1 & trigger=kLGFanTriggerHotkeyFnF1;
+        // kernel updates EC and pushes the async notification back to show the HUD with Fn+F1 tag.
+        strongSelf->_driverBridge->cycleMode(true, kLGFanTriggerHotkeyFnF1, nullptr);
+    });
+
+    // Evaluate F1 preference immediately at launch (handles `on` even before driver attaches)
+    [self reevaluateF1HotkeyForReason:"startup"];
+
+    // 3) Start strictly event-driven IOKit driver bridge
+    _driverBridge = new LGFanDriverBridge(
+        [weakSelf](const LGGramFanAsyncEvent &ev) {
+            LGGramFanAsyncEvent copyEv = ev;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf && strongSelf->_hudController) {
+                    [strongSelf->_hudController showWithEvent:copyEv];
+                }
+            });
+        },
+        [weakSelf](bool connected) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) {
+                return;
+            }
+            if (connected) {
+                [strongSelf reevaluateF1HotkeyForReason:"driver-connect"];
+            } else if (strongSelf->_f1HotKey) {
+                strongSelf->_f1HotKey->setRegistered(false, "driver-disconnect");
+            }
+        });
+    _driverBridge->start();
+}
+
+- (void)onReloadPrefsNotification:(NSNotification *)notification {
+    (void)notification;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self reevaluateF1HotkeyForReason:"reloadprefs"];
+    });
+}
+
+- (void)onSystemDidWake:(NSNotification *)notification {
+    (void)notification;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self reevaluateF1HotkeyForReason:"wake"];
+    });
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    (void)notification;
+    if (!_previewMode) {
+        [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
+    }
+    if (_f1HotKey) {
+        _f1HotKey->shutdown();
+        delete _f1HotKey;
+        _f1HotKey = nullptr;
+    }
+    if (_driverBridge) {
+        _driverBridge->stop();
+        delete _driverBridge;
+        _driverBridge = nullptr;
+    }
+    [_hudController hideImmediately];
+}
+
+static int32_t parseDictInt(NSDictionary *dict, const char *keyStr, int32_t fallback) {
+    if (!dict) {
+        return fallback;
+    }
+    id val = dict[[NSString stringWithUTF8String:keyStr]];
+    if ([val isKindOfClass:[NSNumber class]]) {
+        return [static_cast<NSNumber *>(val) intValue];
+    }
+    if ([val isKindOfClass:[NSString class]]) {
+        return [static_cast<NSString *>(val) intValue];
+    }
+    return fallback;
+}
+
+- (void)onDistributedOsdNotification:(NSNotification *)notification {
+    NSDictionary *info = notification.userInfo;
+    uint32_t mode = kLGFanModeLow;
+
+    if (info) {
+        id modeVal = info[[NSString stringWithUTF8String:kLGFanOsdKeyMode]];
+        if ([modeVal isKindOfClass:[NSNumber class]]) {
+            mode = [static_cast<NSNumber *>(modeVal) unsignedIntValue];
+        } else if ([modeVal isKindOfClass:[NSString class]]) {
+            uint32_t parsed = kLGFanModeLow;
+            if (lgFanParseMode([static_cast<NSString *>(modeVal) UTF8String], parsed)) {
+                mode = parsed;
+            }
+        }
+    }
+
+    uint32_t trigger = kLGFanTriggerCli;
+    if (info) {
+        id trigVal = info[[NSString stringWithUTF8String:kLGFanOsdKeyTrigger]];
+        if ([trigVal isKindOfClass:[NSNumber class]]) {
+            trigger = [static_cast<NSNumber *>(trigVal) unsignedIntValue];
+        } else if ([trigVal isKindOfClass:[NSString class]]) {
+            uint32_t parsed = kLGFanTriggerCli;
+            if (lgFanParseTrigger([static_cast<NSString *>(trigVal) UTF8String], parsed)) {
+                trigger = parsed;
+            }
+        }
+    }
+
+    LGGramFanAsyncEvent ev = lgFanSampleEventForMode(mode, trigger);
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyRpm]]) {
+        int32_t rpmVal = parseDictInt(info, kLGFanOsdKeyRpm, 0);
+        ev.fanRpm = (rpmVal >= 0) ? static_cast<uint32_t>(rpmVal) : 0u;
+    }
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyCpuTemp]]) {
+        ev.cpuPkgTempC = static_cast<int16_t>(parseDictInt(info, kLGFanOsdKeyCpuTemp, -1));
+    }
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyEcTmp1]]) {
+        ev.ecTmp1C = static_cast<int16_t>(parseDictInt(info, kLGFanOsdKeyEcTmp1, -1));
+    }
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyEcTmp2]]) {
+        ev.ecTmp2C = static_cast<int16_t>(parseDictInt(info, kLGFanOsdKeyEcTmp2, -1));
+    }
+    if (info && info[[NSString stringWithUTF8String:kLGFanOsdKeyDfan]]) {
+        ev.dfanRaw = static_cast<uint32_t>(parseDictInt(info, kLGFanOsdKeyDfan, static_cast<int32_t>(ev.dfanRaw)) & 0xFF);
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_hudController showWithEvent:ev];
+    });
+}
+
+@end
+
+static void printHudHelp() {
+    std::printf(
+        "lgfan-hud v%s — LG gram Style 16 原生桌面冷却模式 OSD 守护进程\n"
+        "\n"
+        "用法 (Usage):\n"
+        "  lgfan-hud                                      作为常驻后台守护进程启动 (0%% 空闲 CPU)\n"
+        "  lgfan-hud --preview [low|silent|normal|high]   立即弹出预览 2.4 秒后自动退出\n"
+        "  lgfan-hud --preview <mode> --trigger <src>     指定预览触发来源 (fn_f1|fn_q|cli|auto)\n"
+        "  lgfan-hud --preview <mode> --duration <sec>    自定义显示时长 (默认 2.4 秒)\n"
+        "  lgfan-hud --help | -h                          显示此帮助信息\n"
+        "  lgfan-hud --version | -V                       显示版本号\n",
+        LGGRAM_FAN_VERSION_STR);
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        BOOL previewMode = NO;
+        uint32_t previewModeVal = kLGFanModeLow;
+        uint32_t previewTrigger = kLGFanTriggerHotkeyFnF1;
+        NSTimeInterval duration = kHudDefaultDuration;
+
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "-h" || arg == "--help") {
+                printHudHelp();
+                return 0;
+            }
+            if (arg == "-V" || arg == "--version") {
+                std::printf("lgfan-hud %s (LGGramFan API v%u)\n",
+                            LGGRAM_FAN_VERSION_STR, LGGRAM_FAN_API_VERSION);
+                return 0;
+            }
+            if (arg == "--preview") {
+                previewMode = YES;
+                if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '-') {
+                    if (!lgFanParseMode(argv[i + 1], previewModeVal)) {
+                        std::fprintf(stderr, "无效预览模式 (Invalid preview mode): %s\n", argv[i + 1]);
+                        return 2;
+                    }
+                    ++i;
+                }
+            } else if (arg == "--trigger") {
+                if (i + 1 >= argc) {
+                    std::fprintf(stderr, "--trigger 需要参数 (fn_f1|fn_q|cli|auto)\n");
+                    return 2;
+                }
+                if (!lgFanParseTrigger(argv[++i], previewTrigger)) {
+                    std::fprintf(stderr, "无效触发源 (Invalid trigger): %s\n", argv[i]);
+                    return 2;
+                }
+            } else if (arg == "--duration") {
+                if (i + 1 >= argc) {
+                    std::fprintf(stderr, "--duration 需要秒数参数\n");
+                    return 2;
+                }
+                double sec = 0.0;
+                if (!lgFanParseDoubleStrict(argv[++i], sec) || sec < 0.2 || sec > 30.0) {
+                    std::fprintf(stderr, "无效持续时间 (expected 0.2..30.0): %s\n", argv[i]);
+                    return 2;
+                }
+                duration = sec;
+            } else {
+                std::fprintf(stderr, "未知参数 (Unknown argument): %s\n使用 'lgfan-hud --help' 查看帮助。\n",
+                             arg.c_str());
+                return 2;
+            }
+        }
+
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+
+        LGFanHudAppDelegate *delegate = [[LGFanHudAppDelegate alloc]
+            initPreview:previewMode
+                   mode:previewModeVal
+                trigger:previewTrigger
+               duration:duration];
+        [app setDelegate:delegate];
+        [app run];
+    }
+    return 0;
+}
