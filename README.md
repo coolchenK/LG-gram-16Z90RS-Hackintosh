@@ -2,7 +2,7 @@
 
 LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz OLED）运行 macOS Sequoia 15.8.2 的完整 EFI、补丁源码、ACPI 源码和安装后工具。
 
-核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
+核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**Type-C 外接显示（高刷 / HiDPI / 镜像扩展 / 热插拔）**、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
 
 **本仓库的 EFI 已去除个人信息**：`PlatformInfo > Generic` 里的序列号、MLB、SystemUUID、ROM 都是占位值，使用前必须生成自己的（见[第 4 步](#4-生成-smbios)）。
 
@@ -69,7 +69,7 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 | NVMe 硬盘 | ✅ | NVMeFix |
 | 电池 | ✅ | ECEnabler + SMCBatteryManager |
 | 摄像头 / USB | ✅ | 可用 |
-| Type-C / HDMI 外接显示 | ⚠️ | 外接显示与热拔出未完成稳定性验证（实测经 Type-C 扩展坞拔出外接显示器时可能触发 `IOAccelDisplayPipeTransaction` 超时与 WindowServer 看门狗重启） |
+| Type-C / HDMI 外接显示 | ✅ | 经 Type-C（DP Alt Mode / 拓展坞）实测正常输出、切分辨率/高刷（1080p/1440p @ 120 Hz、4K HiDPI）、镜像/扩展与热插拔均零故障；已修 MBUS 2×2 半组断电竖条、GPU 缩放 `fb+0x4340` 报错与管线缩放/2-PPC 水印限制（高带宽超宽屏如 5120×1440 @ 120 Hz 需 Type-C 直连 DP 1.4 线走 4-lane HBR3） |
 | 自动亮度 / 环境光传感器 | ❔ | macOS 尚无可用的环境光数据路径 |
 
 ## 安装步骤
@@ -242,6 +242,10 @@ macOS 下挂载 LG 恢复分区：`sudo mount -t msdos /dev/disk0s9 /tmp/lgefi`�
 4. **S0ix 显示电源域关闭与 DC9 恢复（`kern_display13_sleep_wells.hpp`，`-wex-d13-sleep-wells`）**：睡眠前记录 AON/Combo PHY/PW1 寄存器并允许关闭 `PWR_WELL_CTL1/2`、`DBUF` 并进入 DC9；唤醒时清除 `DC_STATE_EN[3]`（DC9）、等待 PG0 fuse 就绪并恢复失电寄存器。
 5. **唤醒瞬间 64 px 竖条花屏根因修复（`Display13DBUF::upgradePlanarPrimaryRaw`）**：DC9 唤醒后，苹果 TGL 驱动的 `setupPlanarSurfaceDBUF` 会向 `PLANE_BUF_CFG_1_A (0x7027C)` 写入单 Slice 的 `0x03FF0028`，导致 `Display13DBUF::retire()` 关闭 `DBUF_CTL_S1 (0x44FE8)`，在 3200×2000 @ 120 Hz 下形成 64 像素周期纯白竖条。在 `wrapAlderLakeNPlanarDBUFWrite` 中对 Pipe A 纯 RGB 主平面自动升级为 Display 13 双 Slice `0x07FF0028`（2008 块）并同步更新 `plane+0x10C`，实测 30fps 逐帧拍摄首帧起零花屏。
 6. **唤醒面板上电与 AUX 重试（`kern_display13_panel_wake.hpp`，`-wex-panel-wake -wex-panel-power-retry -wex-aux-retry`）**：修复睡眠唤醒后的黑屏 / `kIOReturnNotReady`。
+7. **Type-C / 外接显示全链路修复（MBUS 2×2、HiDPI 与管线缩放水印）**：
+   - `Display13DBUF::requiredSlices()`：按 Intel BSpec 49255 / Linux `i915` `adlp_allowed_dbufs`，在 `MBUS_HASHING_MODE_2x2` 下保持 MBUS0（S0+S1）与 MBUS1（S2+S3）成对供电，消除外接 Pipe B 仅占 S2 时 S3 断电导致的 64 px 白色竖条。
+   - `Display13FBMemory::nativeLogicalSurface()`：当 macOS 启用 GPU 缩放 HiDPI（`AppleIntelFramebuffer::isGPUScaled()`，`(fb+0x4338) & 0x30 != 0`）时承认 `fb+0x4340` 逻辑缓冲指针，避免触发 `Status::Association` 与永久水印/DBUF 故障锁死（含由此引发的热拔出卡死）。
+   - `Display13WM`（`linearLevel` / `yTiledLevel` / `latch` / `clockFits`）：放行硬件管线缩放器下采样（HiDPI / 镜像中 `width > htotal`、`height > vtotal`），并将 `clockFits()` 时钟上限按 Display 10+/13 真实硬件能力修正为 2 pixels/CDCLK（`nativeHz = 2 × CDCLK`），消除从高刷切回 4K HiDPI 时的黑屏与 `0xe00002d8`。
 
 编译方法：
 ```bash
@@ -276,7 +280,7 @@ python3 tools/build.py --release
 
 ### 已知问题
 
-- **Type-C 外接显示热拔出**：经 Type-C 扩展坞热拔出外接显示器时曾触发 `IOAccelDisplayPipeTransaction` 超时与 WindowServer 看门狗重启；外接显示路径尚未完成稳定性验证。
+- **外接超高带宽显示器注意事项**：macOS 原生 Intel TGL 驱动未启用 DSC（`DSCSupport=0`），且不解析 HDMI 2.1 `HF-EEODB` 扩展块覆写（部分 32:9 HDMI 2.1 显示器如 5120×1440 走 HDMI 拓展坞时会被漏读高宽时序）；建议高刷/超宽屏优先使用 Type-C 直连 DP 1.4 线（4-lane HBR3）并在显示器 OSD 选择无 DSC 模式（如 120 Hz），或在 macOS 下通过 `/Library/Displays/Contents/Resources/Overrides/` 补全 DisplayID 1.3 时序。
 - **插电满电时的短暂暗唤醒**：插着电源且电池处于接近满电（`FullyCharged=No`）状态时，macOS 可能每隔几分钟做一次短暂暗唤醒（拔电电池睡眠不受影响），可参考 [S0ixStandby BATTERY-FULL.md](https://github.com/labrouss/S0ixStandby/blob/main/docs/BATTERY-FULL.md)。
 - **浏览器 HDR**：Safari WebKit 不支持 YouTube 的 VP9/AV1 编码；Chrome 请保持默认 SDR 配置，不要强加 `--force-color-profile=hdr10`（强开 HDR 会触发 GPU 挂起）。内屏 HDR 请用 QuickTime 播放 HEVC PQ/BT.2020 片源。
 - **休眠（Hibernate）**：`hibernatemode 25` 镜像写入在当前固件下仍不可用，建议使用真 S0ix 深度睡眠（`hibernatemode 0`）。
@@ -324,9 +328,10 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 - **Internal 3200×2000 @ 120.00 Hz HiDPI OLED**: DPCD AUX brightness (incl. Fn keys & post-wake), internal HDR/EDR 2.0 (CoreDisplay CPU generation fix), hardware HEVC Main / Main10 decoding (verified before and after sleep/wake), Metal compute.
 - **True S0ix Modern Standby (`Deep Idle`)**: measured **CC7 99%, PC10 99%, S0i3.0 ~97.7%** (power LED turns off during sleep), physical lid close/open wake via EC GPE `0x6E` (`SSDT-LID-PRW0` + `_Q6C` thermal SCI storm disarm + `DPOF` IOM latch prevention), Ice Lake-U CPUID spoof (`0x000706E5` preserving 16 logical CPUs to unlock XCPM C7–C10), `S0ixStandby` 0.6.19 + `-s0ixrtsxpm` (Realtek RTS522A chip power-down), Display 13 sleep power-well shutdown + DC9 exit/restore (`-wex-d13-sleep-wells`), zero wake stripes (`Display13DBUF::upgradePlanarPrimaryRaw`), and deferred S0ix CSB wake reset (`TGLCSBWake`).
 - **CPU topology & power management**: `CpuTopologyRebuild` 2.0.2 + `CPUFriend` 1.3.0 (`EPP=0x20`, `perf-bias=0x03`).
+- **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (both GPU-scaled and pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (fixes Display 13 MBUS 2×2 slice-pair power in `Display13DBUF::requiredSlices`, GPU-scaled `fb+0x4340` logical surfaces in `Display13FBMemory::nativeLogicalSurface`, and pipe-scaler downscaling + 2 pixels/CDCLK budget in `Display13WM`).
 - **Peripherals**: I2C touchpad (polling mode + PTP fix), speakers (`tools/audio` initializes the 4 smart amps on boot & wake), Wi-Fi (`AirportItlwm`), Bluetooth (`IntelBluetoothFirmware` 2.5.3 + Intel-only `IntelBTPatcher` filter), NVMe, battery, camera, USB.
 
 **Known issues / not working**:
-- External display hot-unplug over a Type-C hub has triggered an `IOAccelDisplayPipeTransaction` timeout and WindowServer watchdog restart; external displays are not yet qualified.
+- Apple's Intel TGL framebuffer disables DSC (`DSCSupport=0`) and does not parse HDMI 2.1 `HF-EEODB` extension-block overrides: for 5120×1440 @ 120 Hz ultrawide monitors, use a direct 4-lane Type-C → DisplayPort 1.4 cable (with monitor OSD set to a non-DSC refresh rate) or a standard `/Library/Displays/Contents/Resources/Overrides/` DisplayID 1.3 override over HDMI 2.0.
 - Classic S3 and disk hibernation are unsupported by OEM firmware (replaced by S0ix Deep Idle).
 - Internal DMIC (Intel SST), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
