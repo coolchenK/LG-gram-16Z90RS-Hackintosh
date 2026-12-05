@@ -71,7 +71,7 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 | 电池 | ✅ | ECEnabler + SMCBatteryManager |
 | 摄像头 / USB | ✅ | 可用 |
 | Type-C / HDMI 外接显示 | ✅ | 经 Type-C（DP Alt Mode / 拓展坞）实测正常输出、切分辨率/高刷（1080p/1440p @ 120 Hz、4K HiDPI）、镜像/扩展与热插拔均零故障；已修 MBUS 2×2 半组断电竖条、GPU 缩放 `fb+0x4340` 报错与管线缩放/2-PPC 水印限制（高带宽超宽屏如 5120×1440 @ 120 Hz 需 Type-C 直连 DP 1.4 线走 4-lane HBR3） |
-| 自动亮度 / 环境光传感器 | ❔ | macOS 尚无可用的环境光数据路径 |
+| 自动亮度 / 环境光传感器 | ❌ | 硬件本身无物理环境光传感器（无 ACPI0008 / ISH / I2C 光感设备） |
 
 ## 安装步骤
 
@@ -351,4 +351,4 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 **Known issues / not working**:
 - Apple's Intel TGL framebuffer disables DSC (`DSCSupport=0`) and does not parse HDMI 2.1 `HF-EEODB` extension-block overrides: for 5120×1440 @ 120 Hz ultrawide monitors, use a direct 4-lane Type-C → DisplayPort 1.4 cable (with monitor OSD set to a non-DSC refresh rate) or a standard `/Library/Displays/Contents/Resources/Overrides/` DisplayID 1.3 override over HDMI 2.0.
 - Disk hibernation (`hibernatemode 25`) is unsupported (use S0ix Modern Standby sleep with `hibernatemode 0`; OEM firmware has no legacy S3).
-- Internal DMIC (Intel SST), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
+- Internal DMIC (Intel SST), hardware ALS (no physical ambient light sensor present), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
