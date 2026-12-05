@@ -1,4 +1,4 @@
-# Makefile — Builds IntelSOFDMIC.kext (v0.3.0 with RNNoise), sofdmic-ctl, and ASan/UBSan tests.
+# Makefile — Builds IntelSOFDMIC.kext (v0.3.1 with RNNoise & native built-in mic localization), sofdmic-ctl, and ASan/UBSan tests.
 # SPDX-License-Identifier: BSD-3-Clause
 
 KEXT       := IntelSOFDMIC

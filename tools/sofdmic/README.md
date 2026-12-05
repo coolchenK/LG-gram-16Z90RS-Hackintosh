@@ -1,15 +1,15 @@
-# IntelSOFDMIC (`v0.3.0`) — Intel cAVS 2.5 SOF IPC4 内置数字麦克风驱动
+# IntelSOFDMIC (`v0.3.1`) — Intel cAVS 2.5 SOF IPC4 原生内置数字麦克风驱动
 
-适用于 **LG gram Style 16 (16Z90RS, Raptor Lake-P, PCI `8086:51CA`)** 的自研 macOS 内核扩展（`IOAudioDevice` / `IOAudioEngine`），通过引导 Intel 官方签名的 **Sound Open Firmware (SOF IPC4)** 固件驱动直连 PCH cAVS 2.5 DSP 的双阵列 PDM 数字麦克风（DMIC），同时完整保留 `AppleHDAController` + `AppleALC`（ALC298 扬声器与 3.5mm 耳机孔）及 **S0ix (`S0i3.0`) 现代待机深度睡眠**。
+适用于 **LG gram Style 16 (16Z90RS, Raptor Lake-P, PCI `8086:51CA`)** 的自研 macOS 内核扩展（`IOAudioDevice` / `IOAudioEngine`），通过引导 Intel 官方签名的 **Sound Open Firmware (SOF IPC4)** 固件驱动直连 PCH cAVS 2.5 DSP 的双阵列 PDM 数字麦克风（DMIC），并配合本仓库定制的 `AppleALC.kext`（移除未接线的 ALC298 `0x12` 死麦），以 macOS 原生**唯一「内置麦克风」**形态无缝融合，同时完整保留 4 颗智能功放扬声器、3.5 mm 耳机/耳麦孔及 **S0ix (`S0i3.0`) 现代待机深度睡眠**。
 
 ---
 
 ## 实机运行截图
 
 <p align="center">
-  <img src="../../docs/images/sofdmic-status.png" alt="IntelSOFDMIC v0.3.0 实时 DSP/RNNoise 状态与 macOS CoreAudio 实机截图" width="88%" />
+  <img src="../../docs/images/sofdmic-status.png" alt="IntelSOFDMIC v0.3.1 + 定制 AppleALC 1.9.8 实时 DSP/RNNoise 状态与 macOS CoreAudio 实机截图" width="88%" />
   <br />
-  <sub>实机验证：<code>sofdmic-ctl status</code>（cAVS 2.5 DSP 136 ms 冷启 + RNNoise 90% 降噪 + 零卡死）+ <code>SPAudioDataType</code>（默认内建 48 kHz 数字麦克风与 AppleALC 扬声器共存）</sub>
+  <sub>实机验证：<code>sofdmic-ctl status</code>（cAVS 2.5 DSP 136 ms 冷启 + RNNoise 90% 降噪 + 零卡死）+ <code>SPAudioDataType</code>（唯一默认原生 <code>Built-in Microphone</code> / <code>内置麦克风</code> 与 AppleALC 扬声器共存，已彻底去除未接线死麦）</sub>
 </p>
 
 ---
@@ -23,7 +23,9 @@
   - 在本机真实底噪样本上的 A/B 实测（相同 `+30 dB` 总增益）：停顿底噪由 `-38.4 dBFS` 降至 **`-69.3 dBFS`（降噪 `-30.9 dB`）**，正常人声损失仅 `-0.3 dB`；开启近场门限后可进一步压至 `-77.8 dBFS`。
   - 系统音量滑块对应 `+6 dB .. +42 dB` 总增益（默认 `24/36` = `+30 dB`），支持多 App 并发采集去重。
 - **严格内核浮点/SSE 隔离**：所有内核线程翻译单元（`IntelSOFDMIC.cpp`、`IntelSOFDMICUserClient.cpp`、`kmod_info.c`）均强制使用 `-mno-sse -mno-sse2 -mno-mmx` 编译（反汇编审计 **0 条 SSE/FPU 指令**）；RNNoise 与全部浮点代码严格隔离在 `IntelSOFDMIC_FloatDSP.cpp` + `kext/rnnoise/*.c`，仅由 `coreaudiod` 用户线程经 `IOAudioEngine::convertInputSamples()` 惰性初始化并调用。
-- **原生 Siri / 听写支持**：发布 `TransportType = 'bltn'`、`ModelName` 以及 Apple 原生 `'imic'` 输入源选择器（`IOAudioSelectorControl`），满足 macOS CoreSpeech / AVFAudio 对内建麦克风的路由校验。
+- **原生唯一「内置麦克风」融合与 Siri / 听写支持（`v0.3.1`）**：
+  - 接入 `IOAudioDeviceLocalizedBundle = "AppleHDA.kext"`、`DevShortNameIMic`、`InternalMic` 与 `IOAudioEngineDeviceDescription = {"num-internal-mics": 1}`，并发布 Apple 原生 `TransportType = 'bltn'` 与 `'imic'` 输入源选择器（`IOAudioSelectorControl`），在中文 / 英文 macOS 系统设置与所有 App 中原生显示为 **`内建麦克风` / `Built-in Microphone`（输入源：`内置麦克风` / `Internal Microphone`，类型：`内建`）**，满足 CoreSpeech / Siri / 听写全部路由校验。
+  - 配合本仓库 EFI 内置的定制 `AppleALC.kext`（`patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch`），移除 ALC298 layout-id 3 中未接线的死麦引脚 `0x12`，同时保留 4 颗智能功放扬声器与 3.5 mm 耳机/耳麦（`ExtMic` + `MikeyDriverRequired = false`，开机仅 25 ms 无 60 s `AppleMikeyDriver` 等待），让系统输入列表里**仅保留唯一一支真正可用的内置麦克风**。
 - **完整 S0ix 睡眠保护与 500 ms 卡死自愈看门狗**：
   - 录音结束后 **5 秒自动断电**并逐位恢复 PCI `PGCTL`、`CGCTL`、`EM2`、`LTRP`、`PPCTL`；系统进入 S0ix 睡眠前通过高优先级 `registerPrioritySleepWakeInterest` 强制下电，唤醒后下次录音自动冷启恢复。
   - 128 KiB（`16384` 帧 / 341.3 ms）大环形缓冲；若录音中 DMA 指针连续 500 ms 无推进，看门狗自动执行「先重启采集流 → 失败再冷重启 DSP」两级恢复并重锚时间戳（每次启动限频最多 5 次、间隔 ≥ 10 s）。
@@ -40,7 +42,7 @@
 sudo ./tools/sofdmic/install.sh
 ```
 
-安装完成后**重启 macOS**，进入 **系统设置 → 声音 → 输入**，选择 **`Built-in Digital Microphone`** 即可（默认输入音量已在 67% / `+30 dB`，无需拉满）。
+安装完成后**重启 macOS**，系统即自动默认使用唯一的 **`Built-in Microphone` / `内置麦克风`**（可在 **系统设置 → 声音 → 输入** 确认，默认输入音量已在 67% / `+30 dB`，无需拉满）。
 
 ### 一键卸载
 

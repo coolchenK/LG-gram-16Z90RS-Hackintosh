@@ -12,7 +12,7 @@ constexpr uint32_t kUserClientType = 0x534F464Du; // 'SOFM'
 
 constexpr uint16_t kDriverVerMajor = 0u;
 constexpr uint16_t kDriverVerMinor = 3u;
-constexpr uint16_t kDriverVerPatch = 0u;
+constexpr uint16_t kDriverVerPatch = 1u;
 
 constexpr uint32_t kDefaultNrStrength = 90u; // 90% RNNoise (-36 dB band floor)
 constexpr uint32_t kDefaultNearGateDb = 0u;  // 0 = off (valid threshold: 20..70 dBFS)

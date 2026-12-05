@@ -1,6 +1,6 @@
 #!/bin/bash
-# Install or uninstall IntelSOFDMIC (v0.3.0) — Intel cAVS 2.5 SOF IPC4 DMIC driver
-# with RNNoise v0.1.1 neural noise suppression and native Siri ('imic') support.
+# Install or uninstall IntelSOFDMIC (v0.3.1) — Intel cAVS 2.5 SOF IPC4 DMIC driver
+# with RNNoise v0.1.1 neural noise suppression and native AppleHDA built-in mic ('imic') localization.
 #
 # Usage:
 #   sudo ./tools/sofdmic/install.sh            # install (uses prebuilt kext or local build/Release)
@@ -28,7 +28,7 @@ if [ "${1:-}" = "uninstall" ]; then
     exit 0
 fi
 
-# Pick newly built kext if present, otherwise use the verified prebuilt v0.3.0 kext
+# Pick newly built kext if present, otherwise use the verified prebuilt v0.3.1 kext
 if [ -d "$DIR/build/Release/IntelSOFDMIC.kext" ]; then
     KEXT_SRC="$DIR/build/Release/IntelSOFDMIC.kext"
 elif [ -d "$DIR/prebuilt/IntelSOFDMIC.kext" ]; then
@@ -77,7 +77,7 @@ fi
 echo ""
 echo "Done! Next steps:"
 echo "  1. Reboot macOS."
-echo "  2. Open System Settings -> Sound -> Input and select 'Built-in Digital Microphone'."
+echo "  2. Open System Settings -> Sound -> Input (already defaults to the unique 'Built-in Microphone' / 内置麦克风)."
 echo "  3. Check status anytime: sudo sofdmic-ctl status"
 echo "  4. Tune RNNoise live:    sudo sofdmic-ctl nr 90   (0..100, 0 = HPF bypass)"
 echo "  5. Near-voice gate:      sudo sofdmic-ctl gate 42 (0 = off, 20..70 = -N dBFS)"
