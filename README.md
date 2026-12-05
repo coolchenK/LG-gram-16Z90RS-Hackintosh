@@ -1,4 +1,5 @@
-# 截止于2026年，全宇宙最好的MacBook Air ~.~ LG gram Style 16 (16Z90RS) 黑苹果 · macOS Sequoia 15.8.2 · OpenCore 1.0.8
+# 截止于2026年，全宇宙最好的MacBook Air ~.~ 
+# LG gram Style 16 (16Z90RS) 黑苹果 · macOS Sequoia 15.8.2 · OpenCore 1.0.8
 
 LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz OLED）运行 macOS Sequoia 15.8.2 的完整 EFI、补丁源码、ACPI 源码和安装后工具。
 
