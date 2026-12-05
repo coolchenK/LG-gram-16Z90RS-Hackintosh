@@ -5,14 +5,14 @@
 
 #define LGGRAM_FAN_SERVICE_NAME     "LGGramFan"
 #define LGGRAM_FAN_BUNDLE_ID        "com.lggram.LGGramFan"
-#define LGGRAM_FAN_VERSION_STR      "0.3.1"
+#define LGGRAM_FAN_VERSION_STR      "0.3.2"
 #define LGGRAM_FAN_API_VERSION      3u
 
 enum LGGramFanMode : uint32_t {
-    kLGFanModeNormal  = 0, // EC DFAN 0x00, TFN2._FSL(50)
-    kLGFanModeSilent  = 1, // EC DFAN 0x11, TFN2._FSL(30)
+    kLGFanModeNormal  = 0, // EC DFAN 0x00, TFN2._FSL(50) - Boot Default Cooling
+    kLGFanModeSilent  = 1, // EC DFAN 0x11, TFN2._FSL(30) - EC 400MHz Silent Lock
     kLGFanModeHigh    = 2, // EC DFAN 0x22, TFN2._FSL(70)
-    kLGFanModeLow     = 3, // EC DFAN 0x33, TFN2._FSL(10) - Boot Default Cooling
+    kLGFanModeLow     = 3, // EC DFAN 0x33, TFN2._FSL(10) - Light-Load Low Noise
     kLGFanModeUnknown = 0xFFu
 };
 
@@ -177,13 +177,14 @@ enum LGGramFanAsyncArgIndex : uint32_t {
     kLGFanAsyncArgCount   = 4
 };
 
-// Cooling cycle order: Low (3) -> Silent (1) -> Normal (0) -> High (2) -> Low (3)
+// True hardware cooling cycle order (v0.3.2):
+//   Silent (1, 0x11, EC 400MHz lock) -> Low (3, 0x33, quiet unthrottled) -> Normal (0, 0x00) -> High (2, 0x22) -> Silent (1)
 static inline uint32_t lgGramFanNextMode(uint32_t current) {
     switch (current) {
-        case kLGFanModeLow:    return kLGFanModeSilent;
-        case kLGFanModeSilent: return kLGFanModeNormal;
+        case kLGFanModeSilent: return kLGFanModeLow;
+        case kLGFanModeLow:    return kLGFanModeNormal;
         case kLGFanModeNormal: return kLGFanModeHigh;
-        case kLGFanModeHigh:   return kLGFanModeLow;
+        case kLGFanModeHigh:   return kLGFanModeSilent;
         default:               return kLGFanModeLow;
     }
 }
@@ -198,14 +199,15 @@ static inline uint32_t lgGramPerfNextMode(uint32_t current) {
     }
 }
 
-// Default remembered cooling mode for each performance mode
-// Note: Balanced boots with Low (0x33) to keep boot quiet while maintaining full Balanced performance.
+// Default remembered cooling mode for each performance mode (v0.3.2):
+// Balanced boots with Normal (0x00) to avoid EC TMOD=0x03 thermal throttling under sustained load;
+// Eco defaults to Low (0x33), Performance defaults to High (0x22).
 static inline uint32_t lgGramDefaultCoolingForPerf(uint32_t perfMode) {
     switch (perfMode) {
         case kLGFanPerfEco:         return kLGFanModeLow;
-        case kLGFanPerfBalanced:    return kLGFanModeLow;
+        case kLGFanPerfBalanced:    return kLGFanModeNormal;
         case kLGFanPerfPerformance: return kLGFanModeHigh;
-        default:                    return kLGFanModeLow;
+        default:                    return kLGFanModeNormal;
     }
 }
 

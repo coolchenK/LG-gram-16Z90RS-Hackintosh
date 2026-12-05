@@ -209,11 +209,11 @@ static inline bool lgFanParseMode(const char *raw, uint32_t &outMode) {
         return false;
     }
     std::string s = lgFanLowerAscii(raw);
-    if (s == "low" || s == "3" || s == "ultralow" || s == "ultra-low" || s == "极静") {
+    if (s == "low" || s == "3" || s == "ultralow" || s == "ultra-low" || s == "低噪" || s == "极静") {
         outMode = kLGFanModeLow;
         return true;
     }
-    if (s == "silent" || s == "quiet" || s == "1" || s == "安静" || s == "静音") {
+    if (s == "silent" || s == "quiet" || s == "1" || s == "无声" || s == "安静" || s == "静音") {
         outMode = kLGFanModeSilent;
         return true;
     }
@@ -515,8 +515,8 @@ static inline const char *lgFanModeKey(uint32_t mode) {
 
 static inline const char *lgFanModeShortZh(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return "极静";
-        case kLGFanModeSilent: return "安静";
+        case kLGFanModeSilent: return "无声";
+        case kLGFanModeLow:    return "低噪";
         case kLGFanModeNormal: return "标准";
         case kLGFanModeHigh:   return "高性能";
         default:               return "未知";
@@ -525,8 +525,8 @@ static inline const char *lgFanModeShortZh(uint32_t mode) {
 
 static inline const char *lgFanModeShortEn(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return "Low";
         case kLGFanModeSilent: return "Silent";
+        case kLGFanModeLow:    return "Low";
         case kLGFanModeNormal: return "Normal";
         case kLGFanModeHigh:   return "High";
         default:               return "Unknown";
@@ -535,8 +535,8 @@ static inline const char *lgFanModeShortEn(uint32_t mode) {
 
 static inline const char *lgFanModeDisplayZhEn(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return "极静 (Low)";
-        case kLGFanModeSilent: return "安静 (Silent)";
+        case kLGFanModeSilent: return "无声 (Silent · EC锁400MHz)";
+        case kLGFanModeLow:    return "低噪 (Low)";
         case kLGFanModeNormal: return "标准 (Normal)";
         case kLGFanModeHigh:   return "高性能 (High)";
         default:               return "未知 (Unknown)";
@@ -545,8 +545,8 @@ static inline const char *lgFanModeDisplayZhEn(uint32_t mode) {
 
 static inline const char *lgFanModeTitleZh(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return "极静";
-        case kLGFanModeSilent: return "安静";
+        case kLGFanModeSilent: return "无声";
+        case kLGFanModeLow:    return "低噪";
         case kLGFanModeNormal: return "标准";
         case kLGFanModeHigh:   return "高性能";
         default:               return "未知";
@@ -555,8 +555,8 @@ static inline const char *lgFanModeTitleZh(uint32_t mode) {
 
 static inline const char *lgFanModeBadgeEn(uint32_t mode) {
     switch (mode) {
+        case kLGFanModeSilent: return "SILENT · 400MHz";
         case kLGFanModeLow:    return "LOW";
-        case kLGFanModeSilent: return "SILENT";
         case kLGFanModeNormal: return "NORMAL";
         case kLGFanModeHigh:   return "HIGH";
         default:               return "UNKNOWN";
@@ -565,9 +565,9 @@ static inline const char *lgFanModeBadgeEn(uint32_t mode) {
 
 static inline const char *lgFanModeSubtitleZh(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return "最低风噪 · 适合录音与夜间";
-        case kLGFanModeSilent: return "静音优先 · 轻度办公续航";
-        case kLGFanModeNormal: return "均衡温控 · 日常性能平衡";
+        case kLGFanModeSilent: return "EC 硬件锁频 400MHz · 极限无声";
+        case kLGFanModeLow:    return "轻载低噪 · 持续高载易触 EC 热限";
+        case kLGFanModeNormal: return "标准温控 · 流畅平衡（开机默认）";
         case kLGFanModeHigh:   return "全速散热 · 重载性能释放";
         default:               return "冷却状态同步中";
     }
@@ -575,8 +575,8 @@ static inline const char *lgFanModeSubtitleZh(uint32_t mode) {
 
 static inline uint32_t lgFanModeBarLevel(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return 1u;
-        case kLGFanModeSilent: return 2u;
+        case kLGFanModeSilent: return 1u;
+        case kLGFanModeLow:    return 2u;
         case kLGFanModeNormal: return 3u;
         case kLGFanModeHigh:   return 4u;
         default:               return 0u;

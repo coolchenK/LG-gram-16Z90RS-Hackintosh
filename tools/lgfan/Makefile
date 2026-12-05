@@ -3,7 +3,7 @@
 
 KEXT         := LGGramFan
 BUNDLE_ID    := com.lggram.LGGramFan
-VERSION      := 0.3.1
+VERSION      := 0.3.2
 SDK          ?= ./MacKernelSDK
 LILU         ?= ./Lilu.kext
 KEXT_REF_DIR ?= ../../EFI/OC/Kexts
