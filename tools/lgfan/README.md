@@ -1,6 +1,31 @@
-# LGGramFan (`v0.3.0`) — LG gram Style 16 双维度性能/冷却控制、全 Fn 快捷键与仿 LG Smart Assistant HUD
+# LGGramFan (`v0.3.1`) — LG gram Style 16 双维度性能/冷却控制、Fn 快捷键与仿 LG Smart Assistant HUD
 
 适用于 **LG gram Style 16 (16Z90RS)** 的轻量自研 macOS 内核扩展（已预置在 `EFI/OC/Kexts/LGGramFan.kext`）及配套用户态命令行工具 `lgfan` 与悬浮弹窗守护进程 `lgfan-hud`。
+
+---
+
+## 实机展示
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="../../docs/images/lgfan-hud-perf.png" alt="LGGramFan 性能模式 HUD (Fn+F1)" />
+      <br />
+      <sub><code>Fn+F1</code> 切换 CPU 性能模式（原生毛玻璃 HUD + 联动冷却档 + RAPL PL1/PL2）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="../../docs/images/lgfan-hud-cool.png" alt="LGGramFan 冷却模式 HUD (Fn+Shift+F1)" />
+      <br />
+      <sub><code>Fn+Shift+F1</code> 独立调整当前性能档冷却模式并自动持久化记忆</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="../../docs/images/lgfan-cli-status.png" alt="lgfan status 与 Intel RAPL MSR/MCHBAR 诊断实机截图" width="88%" />
+  <br />
+  <sub>实机终端：<code>lgfan status</code> 与 <code>lgfan diag</code>（MSR 0x610 &amp; MCHBAR+0x59A0 双通道未锁定实时调节）</sub>
+</p>
 
 ---
 
@@ -16,10 +41,10 @@
     - `极静 (Low, 0x33)` / `安静 (Silent, 0x11)` / `标准 (Normal, 0x00)` / `高性能 (High, 0x22)`。
     - 内置开机 40 秒 / S0ix 唤醒 12 秒自动校验守卫，避免 `AppleACPIEC` 延迟执行 `LGEC._REG -> EREG()` 冲回 `0x00`；支持启动参数 `lgperfmode=<0|1|2>`、`lgfanmode=<0|1|2|3>` 覆盖开机默认值。
   - **按性能模式独立记忆**：在任意性能模式下单独调整冷却档位（例如在「标准」性能下把冷却调为「安静」），内核与 `~/Library/Preferences/com.lggram.lgfan-hud.plist` 会自动持久化记住该搭配；切换到其他性能模式再切回（甚至重启后）都会自动恢复对应冷却档位。
-- **全 `Fn` 零冲突、零权限硬件快捷键（已移除 `Fn+Q`）**：
+- **极简双 `Fn` 零冲突、零权限硬件快捷键**：
   - 绑定空闲的原厂 ACPI 设备 `\XINI (LGEX0820)` 并调用 `OREP(4, 1)`，无需任何 ACPI Rename 补丁、无需辅助功能/输入监控权限：
     - **`Fn + F1`**（`0x0F070002`）：循环切换 **性能模式**（`节能 → 标准 → 高性能`），并自动联动该性能模式记住的冷却档位。
-    - **`Fn + F9`**（`0x0F020000`，EC `_Q72`）或 **`Option / Shift / Control + Fn + F1`**：单独循环调整 **当前性能模式下的冷却模式**（`极静 → 安静 → 标准 → 高性能`）并自动持久化记忆。
+    - **`Fn + Shift + F1`**：单独循环调整 **当前性能模式下的冷却模式**（`极静 → 安静 → 标准 → 高性能`）并自动持久化记忆。
 - **双维度仿 LG Smart Assistant 醒目悬浮 HUD（`lgfan-hud`）**：
   - 纯原生 Objective-C++ AppKit 事件驱动守护进程（待机 **0.0% CPU / 0 唤醒**，不抢占焦点、全屏应用上方可见）。
   - 切换性能模式时显示 **`性能模式 · PERFORMANCE`**（3 段指示条、联动冷却档、实时 `PL1`/`PL2` 瓦数与 CPU/机身温度）；切换冷却模式时显示 **`冷却模式 · COOLING`**（4 段指示条、旋转四叶风扇、所属性能档与 `已为「xx」记住此冷却档` 确认提示）。
@@ -78,14 +103,14 @@ lgfan watch
 lgfan diag
 lgfan ec-dump
 lgfan osd-test perf balanced --trigger fn_f1
-lgfan osd-test cool silent --trigger mod_fn_f1
+lgfan osd-test cool silent --trigger fn_shift_f1
 ```
 
 ---
 
 ## 从源码编译与单元测试
 
-1. **用户态工具测试（ASan + UBSan，263 项断言）**：
+1. **用户态工具测试（ASan + UBSan，268 项断言）**：
 
 ```bash
 cd tools/lgfan

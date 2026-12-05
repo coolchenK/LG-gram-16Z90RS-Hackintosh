@@ -54,7 +54,7 @@ static int testSharedLayoutAndModes() {
     CHECK(sizeof(LGGramFanStatus) == 80);
     CHECK(sizeof(LGGramFanDiag) == 96);
     CHECK(LGGRAM_FAN_API_VERSION == 3u);
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.0") == 0);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.1") == 0);
     CHECK(kLGFanCmdCount == 11u);
     CHECK(kLGFanPerfCount == 3u);
     CHECK(kLGFanRpmSourceCount == 7u);
@@ -87,9 +87,9 @@ static int testSharedLayoutAndModes() {
     CHECK(!lgGramFanIsValidPerfMode(kLGFanPerfCount));
     CHECK(!lgGramFanIsValidPerfMode(kLGFanPerfUnknown));
 
-    // Hotkey trigger classification
+    // Hotkey trigger classification (v0.3.1: ONLY Fn+F1 & Fn+Shift+F1)
     CHECK(lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyFnF1));
-    CHECK(lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyFnF9));
+    CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyFnF9));
     CHECK(lgGramFanIsHotkeyTrigger(kLGFanTriggerHotkeyModFnF1));
     CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerBoot));
     CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerWake));
@@ -242,15 +242,15 @@ static int testFpe2AndRpmClamp() {
 
 static int testHotkeyAndDebounce() {
     uint32_t trig = 99u;
-    // Fn+F1 (primary + fallbacks) and Fn+F9 (_Q72 Reader Mode)
+    // ONLY Fn+F1 (primary + fallbacks) accepted in v0.3.1
     CHECK(lgGramFanClassifyHotkey(0x82u, 0x0F070002u, trig) && trig == kLGFanTriggerHotkeyFnF1);
     CHECK(lgGramFanClassifyHotkey(0x82u, 0x0F070001u, trig) && trig == kLGFanTriggerHotkeyFnF1);
     CHECK(lgGramFanClassifyHotkey(0x80u, 0x00000070u, trig) && trig == kLGFanTriggerHotkeyFnF1);
-    CHECK(lgGramFanClassifyHotkey(0x82u, 0x0F020000u, trig) && trig == kLGFanTriggerHotkeyFnF9);
 
-    // Fn+Q (0x30010051) MUST BE REJECTED in v0.3.0!
+    // Fn+Q (0x30010051) and Fn+F9 (0x0F020000) MUST BE REJECTED in v0.3.1!
     CHECK(!lgGramFanClassifyHotkey(0x82u, 0x30010051u, trig));
     CHECK(!lgGramFanClassifyHotkey(0x80u, 0x30010051u, trig));
+    CHECK(!lgGramFanClassifyHotkey(0x82u, 0x0F020000u, trig));
 
     // Other non-fan events must NOT match
     CHECK(!lgGramFanClassifyHotkey(0x82u, 0x00000000u, trig));
@@ -287,7 +287,7 @@ static int testAsyncArgPackingV3() {
                            0x11u,
                            mapPacked,
                            58, 41, 37,
-                           kLGFanTriggerHotkeyFnF9,
+                           kLGFanTriggerHotkeyModFnF1,
                            17u,
                            args);
 
@@ -308,7 +308,7 @@ static int testAsyncArgPackingV3() {
     CHECK(static_cast<int16_t>(args[kLGFanAsyncArgTemps] & 0xFFFFu) == 58);
     CHECK(static_cast<int16_t>((args[kLGFanAsyncArgTemps] >> 16u) & 0xFFFFu) == 41);
     CHECK(static_cast<int16_t>((args[kLGFanAsyncArgTemps] >> 32u) & 0xFFFFu) == 37);
-    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] & 0xFFu) == kLGFanTriggerHotkeyFnF9);
+    CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] & 0xFFu) == kLGFanTriggerHotkeyModFnF1);
     CHECK(static_cast<uint32_t>(args[kLGFanAsyncArgMeta] >> 8u) == 17u);
 
     // Case 2: RawFnF1 delegation + unavailable (-1) temps + rounded PL1 (12500mW -> 13W)

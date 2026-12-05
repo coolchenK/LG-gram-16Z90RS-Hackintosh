@@ -636,7 +636,7 @@ void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nul
     std::printf("               最近 ACPI 事件 Notify=0x%02X  _WED=0x%04X  |  来源 %s (#%u)\n",
                 st.lastNotifyCode, st.lastEventCode,
                 lgFanTriggerDisplayZhEn(st.triggerSource), st.changeSeq);
-    std::printf("快捷键说明   : %sFn+F1 性能%s  |  %sFn+F9 或 ⌥/⇧+Fn+F1 冷却%s\n",
+    std::printf("快捷键说明   : %sFn+F1 性能%s  |  %sFn+Shift+F1 冷却%s\n",
                 c.cyan, c.reset, c.green, c.reset);
 }
 
@@ -1259,7 +1259,7 @@ int runHotkeyF1(const LGFanCliCommand &cmd) {
                     expectedArmed ? "已注册监听 ✓" : "未拦截 F1",
                     c.reset);
     } else if (driverConnected) {
-        std::printf("  EC 0x73 FNLK: 驱动已加载但未返回 v3 诊断 (请升级至 LGGramFan v0.3.0)\n");
+        std::printf("  EC 0x73 FNLK: 驱动已加载但未返回 v3 诊断 (请升级至 LGGramFan v0.3.1)\n");
     } else {
         std::printf("  EC 0x73 FNLK: 驱动未加载 (在 auto 模式下将待驱动连接后自动检测)\n");
     }
@@ -1273,9 +1273,9 @@ void printHelp() {
     std::printf(
         "lgfan v%s — LG gram Style 16 双维度性能 (RAPL) 与冷却控制命令行工具\n"
         "\n"
-        "硬件快捷键 (v0.3.0):\n"
+        "硬件快捷键 (v0.3.1):\n"
         "  Fn+F1                 循环切换性能模式 (节能 -> 标准 -> 高性能)，自动恢复对应记忆冷却档\n"
-        "  Fn+F9 / ⌥/⇧/⌃+Fn+F1   独立循环切换当前性能档的冷却模式 (极静 -> 安静 -> 标准 -> 高性能) 并持久化记忆\n"
+        "  Fn+Shift+F1           独立循环切换当前性能档的冷却模式 (极静 -> 安静 -> 标准 -> 高性能) 并持久化记忆\n"
         "\n"
         "用法 (Usage):\n"
         "  lgfan [status] [--json]                            查看性能档、RAPL PL1/PL2、冷却档、记忆映射与温度\n"
@@ -1314,7 +1314,7 @@ void printHelp() {
         "  --no-hud               切换模式时静默执行，不触发桌面 OSD 弹窗\n"
         "  --for <perf>           配合 cool <mode> 指定绑定的性能档位 (eco|balanced|performance)\n"
         "  --ext                  配合 ec-dump 读取扩展 EC 地址段 0x100..0x1FF\n"
-        "  --trigger <src>        配合 osd-test 指定来源标签 (fn_f1|fn_f9|mod_fn_f1|cli|auto)\n",
+        "  --trigger <src>        配合 osd-test 指定来源标签 (fn_f1|fn_shift_f1|cli|auto)\n",
         LGGRAM_FAN_VERSION_STR);
 }
 

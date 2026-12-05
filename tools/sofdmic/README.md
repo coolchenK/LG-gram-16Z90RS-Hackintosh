@@ -4,6 +4,16 @@
 
 ---
 
+## 实机运行截图
+
+<p align="center">
+  <img src="../../docs/images/sofdmic-status.png" alt="IntelSOFDMIC v0.3.0 实时 DSP/RNNoise 状态与 macOS CoreAudio 实机截图" width="88%" />
+  <br />
+  <sub>实机验证：<code>sofdmic-ctl status</code>（cAVS 2.5 DSP 136 ms 冷启 + RNNoise 90% 降噪 + 零卡死）+ <code>SPAudioDataType</code>（默认内建 48 kHz 数字麦克风与 AppleALC 扬声器共存）</sub>
+</p>
+
+---
+
 ## 核心特性
 
 - **与 AppleHDA / AppleALC 零冲突共存**：匹配 `IOResources` 而非抢占 `IOPCIDevice`，仅映射 `HDEF@1F,3` 的 BAR0/BAR4 并从高端流描述符分配独立未占用通道（`SD[6]` 采集 / `SD[15]` 固件加载），完全采用零中断轮询（`ioc = 0`），不碰 `GCTL`、`INTCTL`、`CORB/RIRB` 或 AppleHDA 的任何在用流。

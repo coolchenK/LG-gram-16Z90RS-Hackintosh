@@ -22,7 +22,7 @@ static int gTestsRun = 0;
     } while (0)
 
 static int testSharedContractV3() {
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.0") == 0);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.1") == 0);
     CHECK(LGGRAM_FAN_API_VERSION == 3u);
     CHECK(sizeof(LGGramFanStatus) == 80);
     CHECK(sizeof(LGGramFanDiag) == 96);
@@ -149,7 +149,7 @@ static int testAsyncPackUnpackV3() {
         CHECK(out.changeSeq == 42u);
     }
 
-    // 2. Cooling change event (Fn+F9 / Mod+Fn+F1) + negative (-1) temp sentinels
+    // 2. Cooling change event (Fn+Shift+F1) + negative (-1) temp sentinels
     {
         LGGramFanAsyncEvent in{};
         in.coolingMode      = kLGFanModeSilent;
@@ -163,7 +163,7 @@ static int testAsyncPackUnpackV3() {
         in.cpuPkgTempC      = -1;
         in.ecTmp1C          = 35;
         in.ecTmp2C          = -1;
-        in.triggerSource    = kLGFanTriggerHotkeyFnF9;
+        in.triggerSource    = kLGFanTriggerHotkeyModFnF1;
         in.changeSeq        = 99u;
 
         uint64_t raw[kLGFanAsyncArgCount] = {};
@@ -179,7 +179,7 @@ static int testAsyncPackUnpackV3() {
         CHECK(out.cpuPkgTempC == -1);
         CHECK(out.ecTmp1C == 35);
         CHECK(out.ecTmp2C == -1);
-        CHECK(out.triggerSource == kLGFanTriggerHotkeyFnF9);
+        CHECK(out.triggerSource == kLGFanTriggerHotkeyModFnF1);
         CHECK(out.changeSeq == 99u);
     }
 
@@ -227,20 +227,21 @@ static int testAsyncPackUnpackV3() {
 }
 
 static int testModifiersAndRaplDecode() {
-    // Modifier classification: Shift(0x20000), Control(0x40000), Option(0x80000) -> 0xE0000
+    // Modifier classification (v0.3.1): ONLY Shift (0x20000) requests cooling cycle;
+    // Control (0x40000) and Option (0x80000) do NOT trigger cooling cycle.
     CHECK(!lgFanModifiersRequestCooling(0x000000ULL));
     CHECK(!lgFanModifiersRequestCooling(0x010000ULL)); // CapsLock
+    CHECK(!lgFanModifiersRequestCooling(0x040000ULL)); // Control (rejected in v0.3.1)
+    CHECK(!lgFanModifiersRequestCooling(0x080000ULL)); // Option (rejected in v0.3.1)
     CHECK(!lgFanModifiersRequestCooling(0x100000ULL)); // Command
     CHECK(!lgFanModifiersRequestCooling(0x800000ULL)); // SecondaryFn (bare Fn+F1)
+    CHECK(!lgFanModifiersRequestCooling(0x840000ULL)); // Fn + Control (rejected)
+    CHECK(!lgFanModifiersRequestCooling(0x880000ULL)); // Fn + Option (rejected)
     CHECK(!lgFanModifiersRequestCooling(0x910000ULL)); // Fn + Cmd + CapsLock
 
     CHECK(lgFanModifiersRequestCooling(0x020000ULL));  // Shift
-    CHECK(lgFanModifiersRequestCooling(0x040000ULL));  // Control
-    CHECK(lgFanModifiersRequestCooling(0x080000ULL));  // Option / Alternate
-    CHECK(lgFanModifiersRequestCooling(0x880000ULL));  // Fn + Option
     CHECK(lgFanModifiersRequestCooling(0x820000ULL));  // Fn + Shift
-    CHECK(lgFanModifiersRequestCooling(0x840000ULL));  // Fn + Control
-    CHECK(lgFanModifiersRequestCooling(0x0E0000ULL));  // Shift + Control + Option
+    CHECK(lgFanModifiersRequestCooling(0x0E0000ULL));  // Shift + Control + Option (Shift bit set)
 
     // Intel RAPL register decoding (powerUnitShift = 3 -> 1/8 W)
     // PL1 = 28W (224 = 0xE0, EN=1, CLMP=1), PL2 = 45W (360 = 0x168, EN=1, CLMP=0), LOCK=1
@@ -344,14 +345,17 @@ static int testModeAndTriggerAliases() {
     CHECK(lgFanParsePerfMode("高性能", p) && p == kLGFanPerfPerformance);
     CHECK(!lgFanParsePerfMode("turbo", p));
 
-    // Trigger parsing: Fn+Q removed, Fn+F1 / Fn+F9 / Mod+Fn+F1 active
+    // Trigger parsing (v0.3.1): ONLY Fn+F1 and Fn+Shift+F1 active; Fn+Q & Fn+F9 rejected
     uint32_t t = kLGFanTriggerOther;
     CHECK(lgFanParseTrigger("fn_f1", t) && t == kLGFanTriggerHotkeyFnF1);
     CHECK(lgFanParseTrigger("fn+f1", t) && t == kLGFanTriggerHotkeyFnF1);
-    CHECK(lgFanParseTrigger("fn_f9", t) && t == kLGFanTriggerHotkeyFnF9);
-    CHECK(lgFanParseTrigger("fn+f9", t) && t == kLGFanTriggerHotkeyFnF9);
+    CHECK(lgFanParseTrigger("fn_shift_f1", t) && t == kLGFanTriggerHotkeyModFnF1);
+    CHECK(lgFanParseTrigger("fn+shift+f1", t) && t == kLGFanTriggerHotkeyModFnF1);
+    CHECK(lgFanParseTrigger("shift+fn+f1", t) && t == kLGFanTriggerHotkeyModFnF1);
     CHECK(lgFanParseTrigger("mod_fn_f1", t) && t == kLGFanTriggerHotkeyModFnF1);
     CHECK(lgFanParseTrigger("cli", t) && t == kLGFanTriggerCli);
+    CHECK(!lgFanParseTrigger("fn_f9", t));
+    CHECK(!lgFanParseTrigger("fn+f9", t));
     CHECK(!lgFanParseTrigger("fn_q", t));
     CHECK(!lgFanParseTrigger("fn+q", t));
     return 0;
@@ -417,7 +421,7 @@ static int testCliParsingV3() {
     CHECK(parseVec({"lgfan", "set", "high", "--no-hud"}, cmd, err) && cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeHigh && cmd.noHud);
     CHECK(parseVec({"lgfan", "cycle", "--no-hud"}, cmd, err) && cmd.action == kCliActionCoolCycle && cmd.noHud);
 
-    // v0.3.0: osd-test [perf|cool] <mode> [--trigger fn_f1|fn_f9|mod_fn_f1|cli]
+    // v0.3.1: osd-test [perf|cool] <mode> [--trigger fn_f1|fn_shift_f1|cli]
     CHECK(parseVec({"lgfan", "osd-test"}, cmd, err));
     CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling && !cmd.hasExplicitMode);
 
@@ -425,10 +429,10 @@ static int testCliParsingV3() {
     CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling &&
           cmd.hasExplicitMode && cmd.targetMode == kLGFanModeLow);
 
-    CHECK(parseVec({"lgfan", "osd-test", "cool", "silent", "--trigger", "fn_f9"}, cmd, err));
+    CHECK(parseVec({"lgfan", "osd-test", "cool", "silent", "--trigger", "fn_shift_f1"}, cmd, err));
     CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling &&
           cmd.hasExplicitMode && cmd.targetMode == kLGFanModeSilent &&
-          cmd.osdTrigger == kLGFanTriggerHotkeyFnF9);
+          cmd.osdTrigger == kLGFanTriggerHotkeyModFnF1);
 
     CHECK(parseVec({"lgfan", "osd-test", "cool", "high", "--trigger", "mod_fn_f1"}, cmd, err));
     CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling &&
@@ -444,6 +448,7 @@ static int testCliParsingV3() {
           cmd.targetPerfMode == kLGFanPerfEco);
 
     CHECK(!parseVec({"lgfan", "osd-test", "cool", "high", "--trigger", "fn_q"}, cmd, err));
+    CHECK(!parseVec({"lgfan", "osd-test", "cool", "high", "--trigger", "fn_f9"}, cmd, err));
     CHECK(!parseVec({"lgfan", "osd-test", "badmode"}, cmd, err));
 
     // Existing v0.2.0 commands remain clean
@@ -474,10 +479,11 @@ static int testDisplayMetadataAndOptionA() {
     CHECK(lgFanPerfModeBarLevel(kLGFanPerfBalanced) == 2u);
     CHECK(lgFanPerfModeBarLevel(kLGFanPerfPerformance) == 3u);
 
-    // Trigger HUD tags (Fn+Q removed)
+    // Trigger HUD tags & keys (v0.3.1: ONLY Fn+F1 and Fn+Shift+F1)
+    CHECK(std::strcmp(lgFanTriggerKey(kLGFanTriggerHotkeyFnF1), "fn_f1") == 0);
+    CHECK(std::strcmp(lgFanTriggerKey(kLGFanTriggerHotkeyModFnF1), "fn_shift_f1") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyFnF1), "Fn+F1") == 0);
-    CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyFnF9), "Fn+F9") == 0);
-    CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyModFnF1), "⌥/⇧+Fn+F1") == 0);
+    CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyModFnF1), "Fn+Shift+F1") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerCli), "CLI") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerBoot), "AUTO") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerWake), "AUTO") == 0);
@@ -504,6 +510,6 @@ int main() {
     if (testCliParsingV3() != 0) return 1;
     if (testDisplayMetadataAndOptionA() != 0) return 1;
 
-    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.0 ASan/UBSan)\n", gTestsRun);
+    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.1 ASan/UBSan)\n", gTestsRun);
     return 0;
 }

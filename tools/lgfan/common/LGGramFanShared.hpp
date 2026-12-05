@@ -5,7 +5,7 @@
 
 #define LGGRAM_FAN_SERVICE_NAME     "LGGramFan"
 #define LGGRAM_FAN_BUNDLE_ID        "com.lggram.LGGramFan"
-#define LGGRAM_FAN_VERSION_STR      "0.3.0"
+#define LGGRAM_FAN_VERSION_STR      "0.3.1"
 #define LGGRAM_FAN_API_VERSION      3u
 
 enum LGGramFanMode : uint32_t {
@@ -28,8 +28,8 @@ enum LGGramFanTrigger : uint32_t {
     kLGFanTriggerBoot          = 0,
     kLGFanTriggerWake          = 1,
     kLGFanTriggerHotkeyFnF1    = 2, // Fn+F1 -> Performance Mode
-    kLGFanTriggerHotkeyFnF9    = 3, // Fn+F9 -> Cooling Mode for current Perf Mode
-    kLGFanTriggerHotkeyModFnF1 = 4, // Option/Shift/Control + Fn+F1 -> Cooling Mode
+    kLGFanTriggerHotkeyFnF9    = 3, // Reserved (unused since v0.3.1)
+    kLGFanTriggerHotkeyModFnF1 = 4, // Fn+Shift+F1 -> Cooling Mode for current Perf Mode
     kLGFanTriggerCli           = 5,
     kLGFanTriggerOther         = 6
 };

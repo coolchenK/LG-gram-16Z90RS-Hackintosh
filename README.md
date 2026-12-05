@@ -2,7 +2,7 @@
 
 LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz OLED）运行 macOS Sequoia 15.8.2 的完整 EFI、补丁源码、ACPI 源码和安装后工具。
 
-核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**Type-C 外接显示（高刷 / HiDPI / 镜像扩展 / 热插拔）**、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、**内置数字麦克风（自研 `IntelSOFDMIC.kext` v0.3.0：Intel cAVS 2.5 SOF IPC4 + RNNoise 神经网络降噪 + Siri `'imic'` + S0ix 自动断电）**、**VirtualSMC 完整 CPU 温度/功耗传感（`lilucpu=17`）与自研双维度性能/风扇温控（`LGGramFan.kext` v0.3.0：`Fn+F1` 切内核 RAPL 性能模式 + `Fn+F9`/`⌥+Fn+F1` 独立调各性能档冷却模式并持久化记忆 + 仿 LG Smart Assistant 悬浮 HUD）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
+核显加速（WhateverXe 0.8.4 + 本仓库补丁 + WhateverXe Graphics 0.4.5）、**3200×2000 @ 120 Hz HiDPI OLED**、内屏 HDR（EDR 2.0）、亮度调节（含睡眠唤醒后）、HEVC Main/Main10 硬解、**Type-C 外接显示（高刷 / HiDPI / 镜像扩展 / 热插拔）**、**真 S0ix 现代待机深度睡眠（PC10 99% / S0i3.0 ~97.7% / 电源灯熄灭 / 物理合盖开盖唤醒 / 唤醒零花屏）**、**自研内置数字麦克风驱动（`IntelSOFDMIC.kext` v0.3.0：Intel cAVS 2.5 SOF IPC4 + RNNoise 神经网络降噪 + Siri `'imic'` + S0ix 自动断电）**、**VirtualSMC 完整 CPU 温度/功耗传感与自研双维度性能/冷却控制系统（`LGGramFan.kext` v0.3.1：`Fn+F1` 切内核 Intel RAPL 性能档 + `Fn+Shift+F1` 独立调各性能档 EC 冷却并持久化记忆 + 原生毛玻璃悬浮 HUD）**、大小核拓扑与电源管理、扬声器、触控板、Wi-Fi、蓝牙均已可用。
 
 **本仓库的 EFI 已去除个人信息**：`PlatformInfo > Generic` 里的序列号、MLB、SystemUUID、ROM 都是占位值，使用前必须生成自己的（见[第 4 步](#4-生成-smbios)）。
 
@@ -10,6 +10,7 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 
 ## 目录
 
+- [特色自研驱动与实机截图](#-特色自研驱动与实机截图)
 - [机型配置](#机型配置)
 - [硬件工作状态](#硬件工作状态)
 - [安装步骤](#安装步骤)
@@ -20,6 +21,77 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 - [目录结构](#目录结构)
 - [致谢与许可](#致谢与许可)
 - [English summary](#english-summary)
+
+---
+
+## ✨ 特色自研驱动与实机截图
+
+除显示/睡眠补丁外，本仓库从零自研了两套深度适配 LG gram 16Z90RS 的 macOS 原生内核驱动与配套工具，全部通过 **ASan/UBSan 单元测试**与 **`-mno-sse` 零内核浮点/SSE 反汇编审计**，并在真实 Sequoia 15.8.2 系统上长期验证稳定：
+
+### 🎙️ 1. 自研内置数字麦克风驱动 — [`IntelSOFDMIC`](tools/sofdmic/README.md) (`v0.3.0`)
+
+现代 12/13 代 Intel 轻薄本的阵列数字麦克风（PDM DMIC）直连 Intel PCH **cAVS 2.5 Audio DSP**（`8086:51CA`）而非 Realtek HDA Codec，传统 `AppleHDA` / `AppleALC` 无法识别——这也是近年黑苹果笔记本最难啃的硬件痛点之一。本仓库自研的 `IntelSOFDMIC.kext` 直接在 macOS 内核中实现了完整的 **Intel SOF IPC4** 固件引导与音频采集栈：
+
+- **与 AppleALC 扬声器零冲突共存**：匹配 `IOResources` 并映射 `HDEF@1F,3` BAR0/BAR4，从高端流描述符动态分配独立未占用通道（`SD[6]` 采集 / `SD[15]` 固件加载），采用纯零中断轮询（`ioc = 0`），完全不触碰 `GCTL`、`INTCTL`、`CORB/RIRB` 或 AppleHDA 在用流，ALC298 扬声器与 3.5mm 耳机孔不受任何影响。
+- **原生 SOF IPC4 + 动态解析本机 ACPI `NHLT`**：通过 CL-DMA 冷启 Intel 官方签名 `sof-rpl.ri`（v2.12.0.1），动态解析本机 `NHLT-1.aml` 构建 48 kHz / 2ch / 32-bit 双管线 IPC4 采集通路，实测 **~136 ms** 完成冷启动。
+- **内置 [RNNoise v0.1.1](https://github.com/xiph/rnnoise) 实时神经网络降噪 + 严格内核 SSE 隔离**：
+  - 完整信号链：`+24 dB` 前级电平匹配 → 95 Hz 4 阶 Butterworth 高通滤波 → **RNNoise 神经网络实时降噪**（单核 CPU 仅约 **1.3%**）→ 可选近场人声门限 → `-1 dBFS` 峰值限幅与软削波。
+  - 实机 A/B 测试（相同 `+30 dB` 总增益）：停顿底噪由 `-38.4 dBFS` 骤降至 **`-69.3 dBFS`（净降噪 `-30.9 dB`）**，正常人声损失仅 `-0.3 dB`；开启近场门限后可进一步压低至 `-77.8 dBFS`。
+  - 严格隔离：所有内核线程翻译单元强制 `-mno-sse` 编译（审计 **0 条 SSE/FPU 指令**），RNNoise 与浮点运算仅在 `coreaudiod` 回调线程中隔离执行。
+- **原生 Siri / 听写 + S0ix 零功耗损耗 + 500 ms 自愈看门狗**：
+  - 发布 Apple 原生 `'bltn'` / `'imic'` 输入源标识，支持系统听写、Siri 与微信/会议软件开箱即用；
+  - 录音结束 **5 秒空闲自动断电**并在进入 S0ix 睡眠前强制下电、逐位恢复 `PGCTL`/`CGCTL`/`EM2`/`LTRP`/`PPCTL` 寄存器，丝毫不影响 `S0i3.0 97.7%` 深度睡眠；
+  - 128 KiB 大环形缓冲 + 500 ms DMA 卡死两级自动恢复看门狗；配套 `sudo sofdmic-ctl status / nr / gate` 支持在线实时调节降噪强度与人声门限。
+
+<p align="center">
+  <img src="docs/images/sofdmic-status.png" alt="IntelSOFDMIC v0.3.0 实机状态与 macOS CoreAudio 截图" width="88%" />
+  <br />
+  <sub>实机截图：<code>sofdmic-ctl status</code>（cAVS 2.5 DSP 136 ms 冷启 + RNNoise 90% 降噪 + 零卡死）与 <code>system_profiler SPAudioDataType</code>（<code>Built-in Digital Microphone</code> / <code>Intel cAVS SOF</code> 48 kHz 默认输入，与 AppleALC 扬声器完美共存）</sub>
+</p>
+
+> 安装与完整调参文档见 [**`tools/sofdmic/README.md`**](tools/sofdmic/README.md)（一键安装：`sudo ./tools/sofdmic/install.sh`）。
+
+---
+
+### 🌀 2. 自研双维度性能与冷却控制系统 — [`LGGramFan`](tools/lgfan/README.md) (`v0.3.1`)
+
+在 macOS 上完整重构并超越 Windows 原厂 LG Smart Assistant 的性能与散热体验——将 **CPU 性能模式（内核级 Intel RAPL 功耗墙）** 与 **EC 冷却模式（4 档风扇温控曲线）** 解耦为两个独立维度，并支持按性能模式**独立持久化记忆冷却档位**：
+
+- **内核级 Intel RAPL 性能模式（`MSR 0x610` + `MCHBAR 0xFEDC59A0` 双通道）**：实测 16Z90RS 双通道 RAPL 均未锁定（`LOCK=0`），驱动严格检锁且绝不置位 bit 63、S0ix 唤醒自动重施、卸载自动还原 BIOS 出厂寄存器。
+- **独立记忆 EC 冷却曲线（`TFN2._FSL` → `DFAN 0xCF`）**：开机默认 **标准性能 + 极静冷却 (`Low`, `0x33`)**，兼顾静音与完整标准性能；内置开机 40 s / S0ix 唤醒 12 s 防竞态守卫，阻止 `LGEC._REG -> EREG()` 冲回默认档。任意性能档下微调冷却档位后自动持久化到偏好设置，切换档位或重启后自动恢复。
+- **极简双 `Fn` 零冲突快捷键（零 ACPI Rename、零辅助功能权限）**：直接绑定原厂空闲 ACPI 设备 `\XINI (LGEX0820)` 并调用 `OREP(4, 1)`：
+  - **`Fn + F1`**：循环切换 **性能模式**（`节能 → 标准 → 高性能`），并自动恢复该性能档记住的冷却模式；
+  - **`Fn + Shift + F1`**：单独循环调整 **当前性能模式下的冷却模式**（`极静 → 安静 → 标准 → 高性能`）并自动记住。
+- **原生毛玻璃双维度 HUD + VirtualSMC 1.3.8 原生风扇插件**：配套 `lgfan` 命令行与纯原生 AppKit 悬浮弹窗守护进程 `lgfan-hud`（待机 **0.0% CPU / 0 唤醒**，不抢焦点、全屏应用上方可见），内核二进制经 `-mno-sse` 审计 **0 条 FPU/SSE 指令**。
+
+| 性能模式（`Fn+F1`） | Intel RAPL 功耗墙（MSR + MMIO） | 默认绑定冷却档（可由 `Fn+Shift+F1` 独立改写并记忆） | 适用场景 |
+|---|---|---|---|
+| **节能 (`Eco`)** | `PL1 12W` / `PL2 18W` | **极静 (`Low`, `DFAN=0x33`)** | 电池续航、静谧办公 |
+| **标准 (`Balanced`)** *(开机默认)* | **BIOS 出厂 `PL1 28W` / `PL2 43W`** | **极静 (`Low`, `DFAN=0x33`)** | 日常主力：安静且不限标准性能 |
+| **高性能 (`Performance`)** | `PL1 38W` / `PL2 56W` | **高性能 (`High`, `DFAN=0x22`)** | 编译、剪辑、持续高负载 |
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/lgfan-hud-perf.png" alt="LGGramFan 性能模式毛玻璃 HUD (Fn+F1)" />
+      <br />
+      <sub>实机 HUD：按 <code>Fn+F1</code> 切换 CPU 性能模式（联动冷却档 + 实时 PL1/PL2 + CPU/机身温度）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/lgfan-hud-cool.png" alt="LGGramFan 冷却模式毛玻璃 HUD (Fn+Shift+F1)" />
+      <br />
+      <sub>实机 HUD：按 <code>Fn+Shift+F1</code> 独立调整冷却模式并提示「已为当前性能档记住」</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/lgfan-cli-status.png" alt="lgfan status 与 Intel RAPL diag 实机终端截图" width="88%" />
+  <br />
+  <sub>实机截图：<code>lgfan status</code> 与 <code>lgfan diag</code>（直观验证 <code>MSR 0x610</code> &amp; <code>MCHBAR+0x59A0</code> 双通道 <code>LOCK=0</code>、Boot 28W/43W ⇄ 高性能 38W/56W 实时生效与三档独立冷却记忆映射）</sub>
+</p>
+
+> `LGGramFan.kext` 已内置于 EFI 开机自动生效；用户态 CLI 与毛玻璃 HUD 一键安装与详解见 [**`tools/lgfan/README.md`**](tools/lgfan/README.md)（`./tools/lgfan/install.sh`）。
 
 ---
 
@@ -59,8 +131,8 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 | **睡眠（S0ix 现代待机）** | ✅ | `Deep Idle` 实测 **CC7 99%、PC10 99%、S0i3.0 97.7%**，睡眠期间电源灯熄灭，唤醒零花屏，GPU 四引擎与外设全部恢复（本机 BIOS 原厂仅支持 S0ix，不含传统 S3） |
 | **物理合盖 / 开盖唤醒** | ✅ | `SSDT-LID-PRW0`（仅 Darwin 生效）通过 EC GPE `0x6E` 唤醒并解除 `_Q6C` 2 Hz 热阈值 SCI 风暴 |
 | 休眠（Hibernate 写盘） | ❌ | `hibernatemode 25` 休眠镜像写入磁盘不可用，请保持 `hibernatemode 0` 使用 S0ix 深度睡眠 |
-| 键盘 | ✅ | VoodooPS2；Fn 亮度键、声音键、`Fn+F1` 性能档 / `Fn+F9`（或 `⌥/⇧+Fn+F1`）冷却档快捷键可用 |
-| **温度与双维度性能/冷却控制** | ✅ | `lilucpu=17` 恢复 `SMCProcessor`（CPU 封装/核心温度 `TC0P`/`TC1C`–`TC4C`、电压、RAPL 功耗）；自研 [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.0 支持 **`Fn+F1`** 切 3 档 Intel RAPL 性能（节能 12W / 标准 28W / 高性能 38W）与 **`Fn+F9`/`⌥+Fn+F1`** 单独调各性能档下的 4 档 EC 冷却并持久化记忆（开机默认 **标准性能 + 极静冷却**）+ 仿 LG Smart Assistant 悬浮 HUD + VirtualSMC 风扇接口（注：16Z90RS EC 固件不回传硬件转速计 RPM） |
+| 键盘 | ✅ | VoodooPS2；Fn 亮度键、声音键、`Fn+F1` 性能档 / `Fn+Shift+F1` 冷却档快捷键可用 |
+| **温度与双维度性能/冷却控制** | ✅ | `lilucpu=17` 恢复 `SMCProcessor`（CPU 封装/核心温度 `TC0P`/`TC1C`–`TC4C`、电压、RAPL 功耗）；自研 [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.1 支持 **`Fn+F1`** 切 3 档 Intel RAPL 性能（节能 12W / 标准 28W / 高性能 38W）与 **`Fn+Shift+F1`** 单独调各性能档下的 4 档 EC 冷却并持久化记忆（开机默认 **标准性能 + 极静冷却**）+ 仿 LG Smart Assistant 悬浮 HUD + VirtualSMC 风扇接口（注：16Z90RS EC 固件不回传硬件转速计 RPM） |
 | 触控板 | ✅ | 多指手势；轮询模式；本仓库补丁修复"开机后不响应" |
 | 扬声器 | ✅ | 需安装 `lggram-audiod`（初始化 4 颗功放、打开 0x17 引脚，唤醒后自动重新初始化） |
 | 耳机孔 | ✅ | 正常 |
@@ -153,7 +225,7 @@ mountvol S: /D
    ./tools/lgfan/install.sh
    ```
 
-   > 以普通用户运行即可（不要直接加 `sudo`），脚本会编译安装 `/usr/local/bin/lgfan`、`/usr/local/libexec/lgfan-hud` 与用户级 LaunchAgent（待机 0% CPU）；之后按 **`Fn+F1`** 切换性能模式（节能/标准/高性能），按 **`Fn+F9`** 或 **`Option/Shift/Control + Fn+F1`** 单独调整当前性能模式下的冷却档位并永久记住，切换时自动弹出双维度毛玻璃 HUD。
+   > 以普通用户运行即可（不要直接加 `sudo`），脚本会编译安装 `/usr/local/bin/lgfan`、`/usr/local/libexec/lgfan-hud` 与用户级 LaunchAgent（待机 0% CPU）；之后按 **`Fn+F1`** 切换性能模式（节能/标准/高性能），按 **`Fn+Shift+F1`** 单独调整当前性能模式下的冷却档位并永久记住，切换时自动弹出双维度毛玻璃 HUD。
 
 5. **配置 S0ix 现代待机睡眠**（启用正常睡眠，关闭休眠、Power Nap、网络唤醒等干扰项）：
 
@@ -208,7 +280,7 @@ macOS 下挂载 LG 恢复分区：`sudo mount -t msdos /dev/disk0s9 /tmp/lgefi`�
 | Lilu | 1.7.2 | acidanthera | |
 | AMFIAnchor / AMFIAnchorInjector | 0.1.2 / 1.0.0 | [b00t0x/AMFIAnchor](https://github.com/b00t0x/AMFIAnchor) | WhateverXe Graphics 0.4.5+ 信任锚 |
 | VirtualSMC / SMCBatteryManager / SMCProcessor | 1.3.8 | acidanthera | 需配合 `lilucpu=17` 恢复 Raptor Lake-P CPU 温度/功耗传感器 |
-| LGGramFan | 0.3.0 | 本仓库（[`tools/lgfan/`](tools/lgfan/README.md)） | RAPL 性能档（`Fn+F1`）+ EC 冷却档独立记忆（`Fn+F9`/`⌥+Fn+F1`，开机默认 Low）+ VirtualSMC 风扇插件 |
+| LGGramFan | 0.3.1 | 本仓库（[`tools/lgfan/`](tools/lgfan/README.md)） | RAPL 性能档（`Fn+F1`）+ EC 冷却档独立记忆（`Fn+Shift+F1`，开机默认 Low）+ VirtualSMC 风扇插件 |
 | WhateverXe | 0.8.4 + 本地补丁 | [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | 由 `patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch` 编译 |
 | S0ixStandby | 0.6.19 + 本地补丁 | [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | 由 `patches/S0ixStandby-0.6.19-rts522a-pm.patch` 编译，新增 `-s0ixrtsxpm` |
 | CpuTopologyRebuild | 2.0.2 | [b00t0x/CpuTopologyRebuild](https://github.com/b00t0x/CpuTopologyRebuild) | 12/13 代大小核 SMT 拓扑修复 |
@@ -291,10 +363,10 @@ LG gram 16Z90RS 的双阵列数字麦克风（PDM DMIC）直连 Intel PCH cAVS 2
 ### 4. LGGramFan 与 VirtualSMC 传感器修复（`EFI/OC/Kexts/LGGramFan.kext` + `tools/lgfan/`）
 
 - **恢复 `SMCProcessor.kext` CPU 温度与 RAPL 功耗**：`Lilu 1.7.2` 的 `CPUInfo::init()` 型号表未覆盖 Raptor Lake-P（i5-1340P，CPUID 型号 `0xBA`），会返回 `CpuGeneration::Unknown` 导致 `SMCProcessor` 直接退出卸载。在 `boot-args` 追加 `lilucpu=17` 后，`SMCProcessor` 正常挂载到 `CP00@0`，`AppleSMC` 导出完整封装/核心温度（`TC0P`/`TC0D`/`TC1C`–`TC4C`）、核心电压与 RAPL 功耗。
-- **自研双维度性能与 EC 冷却驱动（[`LGGramFan.kext`](tools/lgfan/README.md) v0.3.0）**：
+- **自研双维度性能与 EC 冷却驱动（[`LGGramFan.kext`](tools/lgfan/README.md) v0.3.1）**：
   - **内核级 Intel RAPL 性能模式（`MSR 0x610` + `MCHBAR 0x59A0`）**：实测 16Z90RS 的 MSR 与 MMIO RAPL 均未锁定（`LOCK=0`）；支持 **节能（12W/18W）→ 标准（出厂默认 28W/43W）→ 高性能（38W/56W）** 三档实时切换（严格检锁、S0ix 唤醒重施、卸载还原出厂值）。
   - **独立记忆 EC 冷却档位（`TFN2._FSL` → `DFAN 0xCF`）**：每个性能模式各自记住对应的 4 档冷却模式（默认：节能→极静、标准→极静、高性能→高性能），开机默认 **标准性能 + 极静冷却 (`Low`, `0x33`)**（内置开机 40 s / S0ix 唤醒 12 s 防竞态守卫，可用 `lgperfmode` / `lgfanmode` 覆盖），用户调整后自动持久化至偏好设置并在重启后恢复。
-  - **全 `Fn` 零冲突快捷键（已移除 `Fn+Q`）**：绑定空闲原厂设备 `\XINI (LGEX0820)` 并调用 `OREP(4, 1)`，零 ACPI Rename 补丁、零辅助功能权限：**`Fn+F1`（`0x0F070002`）** 切性能模式，**`Fn+F9`（`0x0F020000`）** 或 **`Option/Shift/Control + Fn+F1`** 单独调整当前性能模式下的冷却模式。
+  - **极简双 `Fn` 零冲突快捷键**：绑定空闲原厂设备 `\XINI (LGEX0820)` 并调用 `OREP(4, 1)`，零 ACPI Rename 补丁、零辅助功能权限：**`Fn+F1`（`0x0F070002`）** 切性能模式，**`Fn+Shift+F1`** 单独调整当前性能模式下的冷却模式。
   - 内置 VirtualSMC 1.3.8 原生风扇插件（全内核 `-mno-sse` 审计 0 条 SSE/FPU 指令、无锁 `_Atomic` 缓存），配套用户态命令行 `lgfan` 与 0% 待机 CPU 的双维度仿 LG Smart Assistant 毛玻璃 HUD 守护进程 `lgfan-hud`。
 
 ### 5. VoodooI2CHID / IntelBTPatcher / 扬声器服务
@@ -325,7 +397,7 @@ LG gram 16Z90RS 的双阵列数字麦克风（PDM DMIC）直连 Intel PCH cAVS 2
 | 开机后 Wi-Fi 不自动连 | `wifikick` 会自动处理，日志在 `/var/log/wifikick.log` |
 | 没声音 | `sudo launchctl kickstart -k system/com.lggram.audiod`，日志在 `/var/log/lggram-audiod.log` |
 | 内置麦克风状态/调降噪 | `sudo sofdmic-ctl status`；调 RNNoise 强度 `sudo sofdmic-ctl nr 90`（`0` 为直通）；紧急禁用加 boot-arg `-sofdmic-off` |
-| 性能/冷却档位与 HUD 状态 | `lgfan status`；切性能 `lgfan perf eco\|balanced\|performance`；调冷却 `lgfan cool low\|silent\|normal\|high [--for balanced]`；快捷键 `Fn+F1`（性能）/ `Fn+F9` 或 `⌥/⇧+Fn+F1`（冷却）；重载 HUD `launchctl kickstart -k gui/$(id -u)/com.lggram.lgfan-hud` |
+| 性能/冷却档位与 HUD 状态 | `lgfan status`；切性能 `lgfan perf eco\|balanced\|performance`；调冷却 `lgfan cool low\|silent\|normal\|high [--for balanced]`；快捷键 `Fn+F1`（性能）/ `Fn+Shift+F1`（冷却）；重载 HUD `launchctl kickstart -k gui/$(id -u)/com.lggram.lgfan-hud` |
 | 查看 S0ix 睡眠驻留率 | `ioreg -r -c S0ixStandby -l \| grep -E "Last residency|Last LPM|Last C-state|RTS522A"` |
 | 重置 NVRAM 后默认进了 Windows | 系统设置 → 启动磁盘，重新选 macOS |
 
@@ -345,12 +417,13 @@ LG gram 16Z90RS 的双阵列数字麦克风（PDM DMIC）直连 Intel PCH cAVS 2
 EFI/BOOT/BOOTx64.efi        OpenCore 引导文件（仅 U 盘启动用）
 EFI/OC/                     OpenCore 1.0.8 + 驱动 + ACPI + OpenCanopy 主题
 ACPI-src/                   SSDT 源码（含 SSDT-LPS0 / SSDT-LID-PRW0）
+docs/images/                自研 IntelSOFDMIC 与 LGGramFan（双维度毛玻璃 HUD / CLI）实机运行截图
 patches/                    WhateverXe / S0ixStandby / VoodooI2CHID / IntelBTPatcher 补丁
 resources/display/          原厂 256B EDID 备份
 tools/install.sh            安装后工具一键安装
 tools/audio/                扬声器服务（lggram-audiod）和手动功放脚本
 tools/sofdmic/              自研 IntelSOFDMIC.kext v0.3.0（SOF IPC4 内置麦克风 + RNNoise + Siri 'imic'）源码、预编译驱动与安装脚本
-tools/lgfan/                自研 LGGramFan.kext v0.3.0（RAPL 性能档 + EC 冷却独立记忆 + Fn+F1/Fn+F9 快捷键 + VirtualSMC 风扇插件）源码、lgfan CLI 与双维度 lgfan-hud 弹窗
+tools/lgfan/                自研 LGGramFan.kext v0.3.1（RAPL 性能档 + EC 冷却独立记忆 + Fn+F1/Fn+Shift+F1 快捷键 + VirtualSMC 风扇插件）源码、lgfan CLI 与双维度 lgfan-hud 弹窗
 tools/wifikick/             开机 Wi-Fi 自动重连
 tools/touchpad/             vi2ckick 和 VoodooI2CHID 编译脚本
 tools/diagnostics/          显示与 HEVC 硬解检测工具
@@ -384,8 +457,8 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 - **True S0ix Modern Standby (`Deep Idle`)**: measured **CC7 99%, PC10 99%, S0i3.0 ~97.7%** (power LED turns off during sleep), physical lid close/open wake via EC GPE `0x6E` (`SSDT-LID-PRW0` + `_Q6C` thermal SCI storm disarm + `DPOF` IOM latch prevention), Ice Lake-U CPUID spoof (`0x000706E5` preserving 16 logical CPUs to unlock XCPM C7–C10), `S0ixStandby` 0.6.19 + `-s0ixrtsxpm` (Realtek RTS522A chip power-down), Display 13 sleep power-well shutdown + DC9 exit/restore (`-wex-d13-sleep-wells`), zero wake stripes (`Display13DBUF::upgradePlanarPrimaryRaw`), and deferred S0ix CSB wake reset (`TGLCSBWake`).
 - **CPU topology & power management**: `CpuTopologyRebuild` 2.0.2 + `CPUFriend` 1.3.0 (`EPP=0x20`, `perf-bias=0x03`).
 - **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (both GPU-scaled and pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (fixes Display 13 MBUS 2×2 slice-pair power in `Display13DBUF::requiredSlices`, GPU-scaled `fb+0x4340` logical surfaces in `Display13FBMemory::nativeLogicalSurface`, and pipe-scaler downscaling + 2 pixels/CDCLK budget in `Display13WM`).
-- **Built-in Digital Microphone (Intel SST / cAVS 2.5 DMIC)**: custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0 (installed to `/Library/Extensions` via `sudo ./tools/sofdmic/install.sh`) boots Intel-signed SOF IPC4 firmware (`sof-rpl.ri` v2.12.0.1) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background reduction, strictly SSE-isolated from kernel threads) with optional near-voice gate and `sofdmic-ctl` live tuning, publishes native `'bltn'`/`'imic'` for Siri & Dictation, and includes a 500 ms stall-recovery watchdog.
-- **CPU thermal sensors & dual-dimension perf/cooling control**: `lilucpu=17` fixes `Lilu 1.7.2` missing Raptor Lake-P (`0xBA`) so `SMCProcessor.kext` attaches to `CP00@0` and reports full CPU package/core temperatures (`TC0P`/`TC1C`–`TC4C`), voltage, and RAPL power; custom [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.0 (bundled in `EFI/OC/Kexts/`) controls unlocked Intel RAPL `MSR 0x610` + `MCHBAR 0x59A0` across 3 performance modes (**Eco 12W / Balanced 28W / Performance 38W** via **`Fn+F1`**) and independently remembers a 4-tier EC cooling curve (**Low / Silent / Normal / High** via **`Fn+F9`** or **`Option/Shift/Control + Fn+F1`**, `Fn+Q` removed; defaults to **Balanced + Low** at boot with boot/S0ix-wake race guard), exposes a VirtualSMC fan plugin, and pairs with `./tools/lgfan/install.sh` (`lgfan` CLI + 0% idle-CPU dual-dimension LG Smart Assistant-style HUD). *(Note: 16Z90RS EC firmware `512100` does not expose a live tachometer RPM to ACPI/OS.)*
+- **Built-in Digital Microphone (custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0)**: custom-built macOS driver for Intel PCH cAVS 2.5 Audio DSP (`8086:51CA`) PDM DMIC array (installed to `/Library/Extensions` via `sudo ./tools/sofdmic/install.sh`). Cold-boots Intel-signed SOF IPC4 firmware (`sof-rpl.ri` v2.12.0.1, ~136 ms) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background noise reduction, strictly SSE-isolated from kernel threads) with optional near-voice gate and `sofdmic-ctl` live tuning, publishes native `'bltn'`/`'imic'` for Siri & Dictation, and includes a 500 ms stall-recovery watchdog.
+- **CPU thermal sensors & dual-dimension perf/cooling control (custom [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.1)**: `lilucpu=17` fixes `Lilu 1.7.2` missing Raptor Lake-P (`0xBA`) so `SMCProcessor.kext` attaches to `CP00@0` and reports full CPU package/core temperatures (`TC0P`/`TC1C`–`TC4C`), voltage, and RAPL power; custom `LGGramFan.kext` (bundled in `EFI/OC/Kexts/`) controls unlocked dual-channel Intel RAPL `MSR 0x610` + `MCHBAR 0x59A0` across 3 performance modes (**Eco 12W/18W · Balanced 28W/43W · Performance 38W/56W** via **`Fn+F1`**) and independently remembers a 4-tier EC cooling curve (**Low / Silent / Normal / High** via **`Fn+Shift+F1`**; defaults to **Balanced + Low** at boot with boot/S0ix-wake race guard), exposes a VirtualSMC fan plugin (audited 0 SSE/FPU instructions), and pairs with `./tools/lgfan/install.sh` (`lgfan` CLI + 0% idle-CPU native frosted-glass dual-dimension HUD). *(Note: 16Z90RS EC firmware `512100` does not expose a live tachometer RPM to ACPI/OS.)*
 - **Peripherals**: I2C touchpad (polling mode + PTP fix), speakers (`tools/audio` initializes the 4 smart amps on boot & wake), Wi-Fi (`AirportItlwm`), Bluetooth (`IntelBluetoothFirmware` 2.5.3 + Intel-only `IntelBTPatcher` filter), NVMe, battery, camera, USB.
 
 **Upstream contributions**:
