@@ -209,7 +209,16 @@ bool IntelSOFDMICEngine::initHardware(IOService *provider) {
     telemetry_.limHits         = 0;
     telemetry_.gateCuts        = 0;
 
-    setDescription("Built-in Digital Microphone");
+    setDescription("DevShortNameIMic");
+
+    if (OSDictionary *descDict = OSDictionary::withCapacity(2)) {
+        if (OSNumber *numMics = OSNumber::withNumber(1ULL, 32)) {
+            descDict->setObject("num-internal-mics", numMics);
+            numMics->release();
+        }
+        setProperty("IOAudioEngineDeviceDescription", descDict);
+        descDict->release();
+    }
 
     IOAudioSampleRate initialRate{};
     initialRate.whole    = kSampleRate;
@@ -283,7 +292,7 @@ bool IntelSOFDMICEngine::initHardware(IOService *provider) {
     if (srcCtrl) {
         srcCtrl->addAvailableSelection(
             kIOAudioSelectorControlSelectionValueInternalMicrophone,
-            "Internal Microphone");
+            "InternalMic");
         addDefaultAudioControl(srcCtrl);
         srcCtrl->release();
     }
@@ -478,8 +487,9 @@ bool IntelSOFDMICDevice::initHardware(IOService *provider) {
         nearGateDb_ = (argVal >= 20u && argVal <= 70u) ? argVal : 0u;
     }
 
-    setDeviceName("Intel Built-in Microphone");
-    setDeviceShortName("Internal Mic");
+    setProperty("IOAudioDeviceLocalizedBundle", "AppleHDA.kext");
+    setDeviceName("DeviceNameMic");
+    setDeviceShortName("DeviceShortName");
     setDeviceModelName("Intel Built-in Microphone");
     setManufacturerName("Intel cAVS SOF");
     setDeviceTransportType(kIOAudioDeviceTransportTypeBuiltIn);

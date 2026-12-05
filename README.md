@@ -12,7 +12,7 @@
 [![Weight](https://img.shields.io/badge/Weight-1.25%20kg%20%7C%2080%20Wh-059669?style=flat-square)](#why-best-air)
 [![S0ix](https://img.shields.io/badge/S0ix%20Standby-S0i3.0%2097.7%25-0284C7?style=flat-square)](#hardware-status)
 [![AirDrop](https://img.shields.io/badge/Wi--Fi%206%20%2B%20AirDrop-WPA3%20%2F%20AWDL-EA580C?style=flat-square)](#hardware-status)
-[![IntelSOFDMIC](https://img.shields.io/badge/IntelSOFDMIC-v0.3.0%20RNNoise-DB2777?style=flat-square)](#sofdmic)
+[![IntelSOFDMIC](https://img.shields.io/badge/IntelSOFDMIC-v0.3.1%20RNNoise-DB2777?style=flat-square)](#sofdmic)
 [![LGGramFan](https://img.shields.io/badge/LGGramFan-v0.3.2%20RAPL%20%2B%20HUD-2563EB?style=flat-square)](#lgfan)
 
 [为何是「最强 Air」](#why-best-air) · [自研驱动](#custom-drivers) · [硬件状态](#hardware-status) · [安装指南](#install-guide) · [EFI 说明](#efi-details) · [补丁与上游](#patches-upstream) · [排障与已知问题](#troubleshooting) · [English](#english-summary)
@@ -72,25 +72,27 @@
 除显示、外接屏与 S0ix 睡眠补丁外，本仓库从零自研了两套深度适配 LG gram 16Z90RS 的 macOS 原生内核驱动与配套工具，全部通过 **ASan/UBSan 单元测试**与 **`-mno-sse` 零内核浮点/SSE 反汇编审计**，并在 Sequoia 15.8.2 实机上长期验证稳定：
 
 <a id="sofdmic"></a>
-### 🎙️ 1. 自研内置数字麦克风驱动 — [`IntelSOFDMIC`](tools/sofdmic/README.md) (`v0.3.0`)
+### 🎙️ 1. 自研原生内置数字麦克风驱动 — [`IntelSOFDMIC`](tools/sofdmic/README.md) (`v0.3.1`) + 定制 `AppleALC`
 
-现代 12/13 代 Intel 轻薄本的阵列数字麦克风（PDM DMIC）直连 Intel PCH **cAVS 2.5 Audio DSP**（`8086:51CA`）而非 Realtek HDA Codec，传统 `AppleHDA` / `AppleALC` 无法识别——这也是近年黑苹果笔记本最难啃的硬件痛点之一。本仓库自研的 `IntelSOFDMIC.kext` 直接在 macOS 内核中实现了完整的 **Intel SOF IPC4** 固件引导与音频采集栈：
+现代 12/13 代 Intel 轻薄本的阵列数字麦克风（PDM DMIC）直连 Intel PCH **cAVS 2.5 Audio DSP**（`8086:51CA`）而非 Realtek HDA Codec，传统 `AppleHDA` / `AppleALC` 无法识别——这也是近年黑苹果笔记本最难啃的硬件痛点之一。本仓库自研的 `IntelSOFDMIC.kext` 直接在 macOS 内核中实现了完整的 **Intel SOF IPC4** 固件引导与音频采集栈，并配合定制补丁版 `AppleALC.kext` 实现**唯一真·内置麦克风**原生融合体验：
 
+- **原生唯一「内置麦克风」融合（告别死麦与外挂感）**：
+  - `IntelSOFDMIC v0.3.1` 接入 `IOAudioDeviceLocalizedBundle = "AppleHDA.kext"`、`DevShortNameIMic`、`InternalMic` 与 `num-internal-mics = 1`，发布原生 `'bltn'` / `'imic'` 标识，在中文/英文系统设置、微信、会议软件与 Siri / 听写中均原生显示为 **`内建麦克风` / `Built-in Microphone`（输入源：`内置麦克风`，类型：`内建`）**；
+  - 本仓库 `EFI/OC/Kexts/AppleALC.kext`（`1.9.8` + `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch`）移除了 ALC298 layout-id 3 中未接线的假内置麦引脚 `0x12`，同时保留 4 颗智能功放扬声器与 3.5 mm 耳机/耳麦（`ExtMic` + `MikeyDriverRequired = false`，25 ms 瞬时加载无 60 s `AppleMikeyDriver` 等待），让系统输入列表中**仅剩唯一一支真正可用的内置麦克风**。
 - **与 AppleALC 扬声器零冲突共存**：匹配 `IOResources` 并映射 `HDEF@1F,3` BAR0/BAR4，从高端流描述符动态分配独立未占用通道（`SD[6]` 采集 / `SD[15]` 固件加载），采用纯零中断轮询（`ioc = 0`），完全不触碰 `GCTL`、`INTCTL`、`CORB/RIRB` 或 AppleHDA 在用流，ALC298 扬声器与 3.5 mm 耳机孔不受任何影响。
 - **原生 SOF IPC4 + 动态解析本机 ACPI `NHLT`**：通过 CL-DMA 冷启 Intel 官方签名 `sof-rpl.ri`（v2.12.0.1），动态解析本机 `NHLT-1.aml` 构建 48 kHz / 2ch / 32-bit 双管线 IPC4 采集通路，实测 **~136 ms** 完成冷启动。
 - **内置 [RNNoise v0.1.1](https://github.com/xiph/rnnoise) 实时神经网络降噪 + 严格内核 SSE 隔离**：
   - 完整信号链：`+24 dB` 前级电平匹配 → 95 Hz 4 阶 Butterworth 高通滤波 → **RNNoise 神经网络实时降噪**（单核 CPU 仅约 **1.3%**）→ 可选近场人声门限 → `-1 dBFS` 峰值限幅与软削波。
   - 实机 A/B 测试（相同 `+30 dB` 总增益）：停顿底噪由 `-38.4 dBFS` 骤降至 **`-69.3 dBFS`（净降噪 `-30.9 dB`）**，正常人声损失仅 `-0.3 dB`；开启近场门限后可进一步压低至 `-77.8 dBFS`。
   - 严格隔离：所有内核线程翻译单元强制 `-mno-sse` 编译（审计 **0 条 SSE/FPU 指令**），RNNoise 与浮点运算仅在 `coreaudiod` 回调线程中隔离执行。
-- **原生 Siri / 听写 + S0ix 零功耗损耗 + 500 ms 自愈看门狗**：
-  - 发布 Apple 原生 `'bltn'` / `'imic'` 输入源标识，支持系统听写、Siri 与微信/会议软件开箱即用；
+- **S0ix 零功耗损耗 + 500 ms 自愈看门狗**：
   - 录音结束 **5 秒空闲自动断电**并在进入 S0ix 睡眠前强制下电、逐位恢复 `PGCTL`/`CGCTL`/`EM2`/`LTRP`/`PPCTL` 寄存器，丝毫不影响 `S0i3.0 97.7%` 深度睡眠；
   - 128 KiB 大环形缓冲 + 500 ms DMA 卡死两级自动恢复看门狗；配套 `sudo sofdmic-ctl status / nr / gate` 支持在线实时调节降噪强度与人声门限。
 
 <p align="center">
-  <img src="docs/images/sofdmic-status.png" alt="IntelSOFDMIC v0.3.0 实机状态与 macOS CoreAudio 截图" width="88%" />
+  <img src="docs/images/sofdmic-status.png" alt="IntelSOFDMIC v0.3.1 + 定制 AppleALC 1.9.8 实机状态与 macOS CoreAudio 截图" width="88%" />
   <br />
-  <sub>实机截图：<code>sofdmic-ctl status</code>（cAVS 2.5 DSP 136 ms 冷启 + RNNoise 90% 降噪 + 零卡死）与 <code>system_profiler SPAudioDataType</code>（<code>Built-in Digital Microphone</code> / <code>Intel cAVS SOF</code> 48 kHz 默认输入，与 AppleALC 扬声器完美共存）</sub>
+  <sub>实机截图：<code>sofdmic-ctl status</code>（cAVS 2.5 DSP 136 ms 冷启 + RNNoise 90% 降噪 + 零卡死）与 <code>system_profiler SPAudioDataType</code>（唯一默认原生 <code>Built-in Microphone</code> / <code>内置麦克风</code>，已彻底移除未接线死麦 <code>0x12</code>，与 AppleALC 扬声器完美共存）</sub>
 </p>
 
 > 安装与完整调参文档见 [**`tools/sofdmic/README.md`**](tools/sofdmic/README.md)（一键安装：`sudo ./tools/sofdmic/install.sh`）。
@@ -172,7 +174,7 @@
 | **温控与传感** | **CPU 传感 & 性能/冷却控制** | ✅ | `lilucpu=17` 恢复 `SMCProcessor` 封装/核心温度与 RAPL 功耗；自研 [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.2（`Fn+F1` RAPL 性能档 + `Fn+Shift+F1` 独立记忆 EC 冷却，开机默认 **标准 + 标准** + 毛玻璃 HUD + VirtualSMC 风扇接口） |
 | **无线与生态** | **Wi-Fi 6 · WPA3 / Wi-Fi 7 MLO** | ✅ | [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2（Sequoia）：`802.11ax`（实测 160 MHz / 2401 Mbps）、仅 WPA3 与 Wi-Fi 7 MLO 单链路接入（AX211 为 Wi-Fi 6E 硬件）；`-itlwmlidwake` 开盖即连，S0ix `97.7%` 无损 |
 | | **蓝牙 & 隔空投送（AirDrop）** | ✅ | `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 + `BlueToolFixup` 2.7.2 + `ForbiddenItlwm` AWDL（`PowerTimeoutKernelPanic = false` + `-btleadvnodupfilter` 1–2 s 极速起传）；双向 AirDrop 且睡眠唤醒持续可用（**更新 macOS 前务必先移除 `-btleadv` 与 `-btleadvnodupfilter`**） |
-| **音频** | **内置麦克风（Intel SST DMIC）** | ✅ | 自研 [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0（SOF IPC4 + NHLT + **RNNoise 神经降噪** + Siri `'imic'` + 500 ms 自愈看门狗），与 AppleALC 扬声器共存；空闲 5 s 与 S0ix 自动断电恢复 |
+| **音频** | **内置麦克风（Intel SST DMIC）** | ✅ | 自研 [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.1（SOF IPC4 + NHLT + **RNNoise 神经降噪** + 原生 `AppleHDA.kext` 本地化 + Siri `'imic'` + 500 ms 自愈看门狗）+ 定制 `AppleALC`（移除未接线 `0x12` 死麦），系统唯一默认「内置麦克风」；空闲 5 s 与 S0ix 自动断电恢复 |
 | | 扬声器 / 3.5 mm 耳机孔 | ✅ | `lggram-audiod` 自动初始化 4 颗智能功放并开启 0x17 引脚（唤醒重初始化）；耳机孔正常 |
 | **外设与存储** | 触控板 / 键盘 | ✅ | 隐藏式压感触控板多指手势（轮询模式 + 本仓库 PTP 修复）；PS/2 键盘含亮度、音量、`Fn+F1` / `Fn+Shift+F1` |
 | | NVMe / 电池 / 摄像头 / USB | ✅ | `NVMeFix`、`ECEnabler` + `SMCBatteryManager`、FHD 摄像头与 USB 端口均正常 |
@@ -232,7 +234,7 @@ mountvol S: /D
    ```bash
    sudo ./tools/sofdmic/install.sh
    ```
-   安装后**重启一次 macOS**，在 **系统设置 → 声音 → 输入** 选择 **`Built-in Digital Microphone`** 即可（默认 RNNoise 90% 降噪、`+30 dB` 输入增益；支持 `sudo sofdmic-ctl status / nr <0..100> / gate <0|20..70>` 实时调参）。
+   安装后**重启一次 macOS**，系统即自动默认使用唯一的 **`Built-in Microphone` / `内置麦克风`**（默认 RNNoise 90% 降噪、`+30 dB` 输入增益；支持 `sudo sofdmic-ctl status / nr <0..100> / gate <0|20..70>` 实时调参）。
 4. **双维度性能/冷却 CLI 与毛玻璃 HUD**（`LGGramFan.kext` 已随 EFI 自动加载，详见 [tools/lgfan/README.md](tools/lgfan/README.md)）：
    ```bash
    ./tools/lgfan/install.sh
@@ -307,7 +309,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | S0ixStandby | 0.6.19 + 本地补丁 | [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | 由 `patches/S0ixStandby-0.6.19-rts522a-pm.patch` 编译，新增 `-s0ixrtsxpm` |
 | CpuTopologyRebuild | 2.0.2 | [b00t0x/CpuTopologyRebuild](https://github.com/b00t0x/CpuTopologyRebuild) | 12/13 代大小核 SMT 拓扑修复 |
 | CPUFriend / CPUFriendDataProvider | 1.3.0 / 1.0.1 | acidanthera | MacBookPro16,2 电源向量（`EPP=0x20`, `perf-bias=0x03`） |
-| AppleALC | 1.9.8 | acidanthera | layout-id 3 |
+| AppleALC | 1.9.8 + 本地补丁 | acidanthera | layout-id 3 + `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch`（移除未接线 `0x12` 死麦，`ExtMic` 设 `MikeyDriverRequired=false`） |
 | RestrictEvents | 1.1.6 | acidanthera | 真实 CPU 名称 |
 | ECEnabler | 1.0.6 | 1Revenger1 | 电池信息 |
 | NVMeFix | 1.1.3 | acidanthera | NVMe 电源管理 |
@@ -372,8 +374,9 @@ python3 tools/build.py --release
 #### 2. S0ixStandby：Realtek RTS522A 读卡器芯片级断电（`patches/S0ixStandby-0.6.19-rts522a-pm.patch`）
 基于 [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) 0.6.19（`c951df4`，[PR #23](https://github.com/labrouss/S0ixStandby/pull/23)）。新增 `-s0ixrtsxpm`，按 Linux `rts522a_force_power_down` 流程在进 D3hot 前执行时钟门控与芯片级下电（`CLK_PM_EN`、`PETXCFG`、`D3_DELINK_MODE_EN`、`PME_FORCE_CTL`、`FPDCTL ALL_POWER_DOWN`），使真 S0i3.0 驻留率从 0% 跃升至 **97.7%**。
 
-#### 3. IntelSOFDMIC：自研 Intel cAVS 2.5 SOF IPC4 内置麦克风驱动（`tools/sofdmic/`）
-经 `/Library/Extensions`（AuxKC）加载，零中断轮询与 AppleALC 共存（`SD[6]`/`SD[15]`），CL-DMA 冷启 `sof-rpl.ri` v2.12.0.1 + 动态 `NHLT-1.aml`，内置 RNNoise v0.1.1（严格内核 `-mno-sse` 隔离）、Siri `'imic'`、500 ms 自愈看门狗与空闲 5 s / S0ix 自动断电恢复。
+#### 3. IntelSOFDMIC（`v0.3.1`）与定制 AppleALC 唯一内置麦克风融合（`tools/sofdmic/` + `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch`）
+- `IntelSOFDMIC.kext` v0.3.1 经 `/Library/Extensions`（AuxKC）加载，零中断轮询与 AppleALC 共存（`SD[6]`/`SD[15]`），CL-DMA 冷启 `sof-rpl.ri` v2.12.0.1 + 动态 `NHLT-1.aml`，内置 RNNoise v0.1.1（严格内核 `-mno-sse` 隔离）、原生 `AppleHDA.kext` 本地化（`DevShortNameIMic` / `InternalMic` / `num-internal-mics=1` / Siri `'imic'`）、500 ms 自愈看门狗与空闲 5 s / S0ix 自动断电恢复。
+- `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch` 基于上游 AppleALC 1.9.8，修改 ALC298 `layout-id = 3`（`PinConfigs`、`layout3.xml`、`PlatformsM.xml`）：禁用硬件未接线的 `0x12` 假内置麦引脚（`400000f0`）并移除 `9→34→18` 通路，同时将 3.5 mm 复合孔麦克风 `0x18` 保留为 `ExtMic` 并显式声明 `MikeyDriverRequired = false`（避免 `AppleHDADriver::completeStart` 阻塞 60 秒等待 `AppleMikeyDriver`；实测 25 ms 完成初始化）。
 
 #### 4. LGGramFan 与 VirtualSMC 传感器修复（`EFI/OC/Kexts/LGGramFan.kext` + `tools/lgfan/`）
 `lilucpu=17` 补足 Lilu 1.7.2 缺少 Raptor Lake-P (`0xBA`) 型号表的问题，恢复 `SMCProcessor` CPU 封装/核心温度与 RAPL 功耗；`LGGramFan.kext` v0.3.2 实现双通道 Intel RAPL（`MSR 0x610` + `MCHBAR 0x59A0`）三档性能 + 四档 EC 冷却独立记忆（开机默认标准性能 + 标准冷却 `0x00`）+ `\XINI` 原生 `Fn+F1` / `Fn+Shift+F1` + VirtualSMC 1.3.8 零 SSE 风扇插件。
@@ -466,7 +469,7 @@ EFI 中的二进制与补丁组件版权归原作者所有，按各自许可分�
 - **True S0ix Modern Standby (`Deep Idle`)**: measured **CC7 99%, PC10 99%, S0i3.0 ~97.7%** (power LED turns off during sleep), physical lid close/open wake via EC GPE `0x6E` (`SSDT-LID-PRW0` + `_Q6C` thermal SCI storm disarm + `DPOF` IOM latch prevention), Ice Lake-U CPUID spoof (`0x000706E5` preserving 16 logical CPUs to unlock XCPM C7–C10), `S0ixStandby` 0.6.19 + `-s0ixrtsxpm` (Realtek RTS522A chip power-down), Display 13 sleep power-well shutdown + DC9 restore (`-wex-d13-sleep-wells`), zero wake stripes (`Display13DBUF::upgradePlanarPrimaryRaw`), and deferred S0ix CSB wake reset (`TGLCSBWake`).
 - **CPU topology & power management**: `CpuTopologyRebuild` 2.0.2 + `CPUFriend` 1.3.0 (`EPP=0x20`, `perf-bias=0x03`).
 - **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (GPU-scaled & pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (`Display13DBUF::requiredSlices` MBUS 2×2 pairs, `Display13FBMemory::nativeLogicalSurface` `fb+0x4340`, `Display13WM` 2-PPC CDCLK budget).
-- **Built-in Digital Microphone (custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.0)**: Intel PCH cAVS 2.5 Audio DSP (`8086:51CA`) PDM DMIC driver (installed via `sudo ./tools/sofdmic/install.sh`). Cold-boots Intel-signed `sof-rpl.ri` v2.12.0.1 (~136 ms) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background noise reduction, strictly `-mno-sse` isolated), publishes native `'bltn'`/`'imic'` for Siri & Dictation, and includes a 500 ms stall-recovery watchdog.
+- **Native Unique Built-in Microphone (custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.1 + patched `AppleALC` 1.9.8)**: Intel PCH cAVS 2.5 Audio DSP (`8086:51CA`) PDM DMIC driver (installed via `sudo ./tools/sofdmic/install.sh`). Cold-boots Intel-signed `sof-rpl.ri` v2.12.0.1 (~136 ms) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background noise reduction, strictly `-mno-sse` isolated), binds `AppleHDA.kext` native localization (`DevShortNameIMic` / `InternalMic` / `num-internal-mics=1` / `'bltn'` / `'imic'` for Siri & Dictation), and includes a 500 ms stall-recovery watchdog. Paired with `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch` (disabling the unwired ALC298 `0x12` phantom mic and setting `ExtMic` `MikeyDriverRequired=false` for instant 25 ms boot), macOS exposes a single native **Built-in Microphone** alongside the 4-amp speakers and 3.5 mm combo jack.
 - **CPU thermal sensors & dual-dimension perf/cooling control (custom [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.2)**: `lilucpu=17` restores `SMCProcessor.kext` CPU package/core temps, voltage, and RAPL power; bundled `LGGramFan.kext` controls unlocked dual-channel Intel RAPL (`MSR 0x610` + `MCHBAR 0x59A0`) across 3 performance modes (**Eco 12W/18W · Balanced 28W/43W · Performance 38W/56W** via **`Fn+F1`**) and independently remembers a 4-tier EC cooling curve (**Silent [400 MHz EC lock] / Low / Normal / High** via **`Fn+Shift+F1`**; defaults to **Balanced + Normal** at boot with boot/S0ix-wake race guard), exposes a VirtualSMC fan plugin (0 SSE/FPU instructions), and pairs with `./tools/lgfan/install.sh` (`lgfan` CLI + 0% idle-CPU native frosted-glass HUD).
 - **Wi-Fi 6 / WPA3 / AirDrop & Peripherals**: Intel AX211 via [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2 (`802.11ax` 160 MHz / 2401 Mbps, WPA3-only & Wi-Fi 7 MLO single-link compatible, `-itlwmlidwake`, AWDL AirDrop) + `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 (`-btleadv -btleadvnodupfilter`, replacing `IntelBTPatcher` for fast 1–2 s AirDrop discovery) + `BlueToolFixup` 2.7.2 + `PowerTimeoutKernelPanic = false` (S0ix `S0i3.0 97.7%` preserved), I2C touchpad (polling mode + PTP fix), speakers (`tools/audio`), NVMe, battery, camera, USB.
 
