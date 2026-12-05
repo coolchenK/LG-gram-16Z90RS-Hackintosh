@@ -143,7 +143,7 @@ private:
     LGGramFanUserClient *clients_[kLGFanMaxClients] {};
 
     // Driver state (protected by commandGate_)
-    uint32_t desiredMode_       {kLGFanModeLow};
+    uint32_t desiredMode_       {kLGFanModeNormal};
     uint32_t actualMode_        {kLGFanModeUnknown};
     uint32_t dfanRaw_           {0u};
     uint32_t fanRpm_            {0u};
@@ -162,7 +162,7 @@ private:
     uint32_t perfMode_          {kLGFanPerfBalanced};
     uint32_t lastChangeKind_    {kLGFanChangeCooling};
     uint32_t coolingForPerf_[kLGFanPerfCount] {
-        kLGFanModeLow, kLGFanModeLow, kLGFanModeHigh
+        kLGFanModeLow, kLGFanModeNormal, kLGFanModeHigh
     };
 
     uint32_t raplPowerUnitShift_ {3u};

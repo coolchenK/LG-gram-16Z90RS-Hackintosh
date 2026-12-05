@@ -32,9 +32,9 @@ def audit_plist(plist_path: Path):
     data = plistlib.loads(plist_path.read_bytes())
     assert data["CFBundleIdentifier"] == "com.lggram.LGGramFan", "CFBundleIdentifier mismatch"
     assert data["CFBundleExecutable"] == "LGGramFan", "CFBundleExecutable mismatch"
-    assert data["CFBundleVersion"] == "0.3.1", f"Expected CFBundleVersion 0.3.1, got {data['CFBundleVersion']}"
-    assert data["CFBundleShortVersionString"] == "0.3.1", (
-        f"Expected CFBundleShortVersionString 0.3.1, got {data['CFBundleShortVersionString']}"
+    assert data["CFBundleVersion"] == "0.3.2", f"Expected CFBundleVersion 0.3.2, got {data['CFBundleVersion']}"
+    assert data["CFBundleShortVersionString"] == "0.3.2", (
+        f"Expected CFBundleShortVersionString 0.3.2, got {data['CFBundleShortVersionString']}"
     )
     assert data["OSBundleRequired"] == "Root", "OSBundleRequired must be Root"
     pers = data["IOKitPersonalities"]["LGGramFan"]

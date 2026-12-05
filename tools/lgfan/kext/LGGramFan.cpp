@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // LGGramFan.cpp — LG gram 16Z90RS ACPI fan controller, Intel RAPL performance modes,
-// hotkey listener (Fn+F1 / Fn+Shift+F1), and VirtualSMC plugin (v0.3.1 / API v3).
+// hotkey listener (Fn+F1 / Fn+Shift+F1), and VirtualSMC plugin (v0.3.2 / API v3).
 
 #include "LGGramFan.hpp"
 
@@ -23,7 +23,7 @@
 #define PRODUCT_NAME LGGramFan
 #endif
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.3.1
+#define MODULE_VERSION 0.3.2
 #endif
 
 // Satisfy Lilu kern_util.hpp extern debug globals locally

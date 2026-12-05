@@ -41,38 +41,38 @@ struct ModeVisualSpec {
 
 CGFloat spinDegreesForCoolingMode(uint32_t coolMode) {
     switch (coolMode) {
-        case kLGFanModeLow:    return 120.0;
-        case kLGFanModeSilent: return 240.0;
+        case kLGFanModeSilent: return 90.0;
+        case kLGFanModeLow:    return 220.0;
         case kLGFanModeNormal: return 360.0;
         case kLGFanModeHigh:   return 540.0;
-        default:               return 240.0;
+        default:               return 220.0;
     }
 }
 
 ModeVisualSpec specForCoolingMode(uint32_t coolMode) {
     switch (coolMode) {
-        case kLGFanModeLow:
-            // Ice Blue #38BDF8
-            return { kLGFanModeLow, 0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0, 120.0, 1u, 4u,
-                     lgFanModeTitleZh(kLGFanModeLow), lgFanModeBadgeEn(kLGFanModeLow),
-                     lgFanModeSubtitleZh(kLGFanModeLow), "极静 Low" };
         case kLGFanModeSilent:
-            // Emerald #34D399
-            return { kLGFanModeSilent, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 240.0, 2u, 4u,
+            // Soft Violet #A78BFA (1/4 bars — distinct indicator for EC 400MHz lock)
+            return { kLGFanModeSilent, 0xA7 / 255.0, 0x8B / 255.0, 0xFA / 255.0, 90.0, 1u, 4u,
                      lgFanModeTitleZh(kLGFanModeSilent), lgFanModeBadgeEn(kLGFanModeSilent),
-                     lgFanModeSubtitleZh(kLGFanModeSilent), "安静 Silent" };
+                     lgFanModeSubtitleZh(kLGFanModeSilent), "无声 Silent" };
+        case kLGFanModeLow:
+            // Emerald #34D399 (2/4 bars — daily quiet unthrottled recommended default)
+            return { kLGFanModeLow, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 220.0, 2u, 4u,
+                     lgFanModeTitleZh(kLGFanModeLow), lgFanModeBadgeEn(kLGFanModeLow),
+                     lgFanModeSubtitleZh(kLGFanModeLow), "低噪 Low" };
         case kLGFanModeNormal:
-            // Silver White #E2E8F0
+            // Silver White #E2E8F0 (3/4 bars)
             return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 360.0, 3u, 4u,
                      lgFanModeTitleZh(kLGFanModeNormal), lgFanModeBadgeEn(kLGFanModeNormal),
                      lgFanModeSubtitleZh(kLGFanModeNormal), "标准 Normal" };
         case kLGFanModeHigh:
-            // Vibrant Orange #FB923C
+            // Vibrant Orange #FB923C (4/4 bars)
             return { kLGFanModeHigh, 0xFB / 255.0, 0x92 / 255.0, 0x3C / 255.0, 540.0, 4u, 4u,
                      lgFanModeTitleZh(kLGFanModeHigh), lgFanModeBadgeEn(kLGFanModeHigh),
                      lgFanModeSubtitleZh(kLGFanModeHigh), "高性能 High" };
         default:
-            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 240.0, 1u, 4u,
+            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 220.0, 2u, 4u,
                      lgFanModeTitleZh(coolMode), lgFanModeBadgeEn(coolMode),
                      lgFanModeSubtitleZh(coolMode), "未知" };
     }
@@ -1262,10 +1262,10 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
     const CGFloat gap    = 6.0;
     const CGFloat totalW = kHudWidth - barX * 2.0;
 
-    // Bottom 4-segment cooling mode bar: Low | Silent | Normal | High
+    // Bottom 4-segment cooling mode bar (true hardware order): Silent(400MHz) | Low | Normal | High
     {
         const uint32_t orderedCool[4] = {
-            kLGFanModeLow, kLGFanModeSilent, kLGFanModeNormal, kLGFanModeHigh
+            kLGFanModeSilent, kLGFanModeLow, kLGFanModeNormal, kLGFanModeHigh
         };
         const CGFloat segW = std::floor((totalW - gap * 3.0) / 4.0);
         NSMutableArray<LGFanSegmentItemView *> *arr = [NSMutableArray arrayWithCapacity:4];
@@ -1354,8 +1354,11 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
 - (NSString *)formatPerfPrimaryTelemetry:(const LGGramFanAsyncEvent &)event {
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
     NSString *coolZh = [NSString stringWithUTF8String:lgFanModeShortZh(event.coolingMode)];
-    NSString *coolEn = [NSString stringWithUTF8String:lgFanModeShortEn(event.coolingMode)];
-    [parts addObject:[NSString stringWithFormat:@"冷却: %@ (%@)", coolZh, coolEn]];
+    if (event.coolingMode == kLGFanModeSilent) {
+        [parts addObject:[NSString stringWithFormat:@"冷却: %@(400MHz)", coolZh]];
+    } else {
+        [parts addObject:[NSString stringWithFormat:@"冷却: %@", coolZh]];
+    }
     if (event.pl1Watts > 0u) {
         [parts addObject:[NSString stringWithFormat:@"PL1 %uW", event.pl1Watts]];
     }
@@ -1449,7 +1452,13 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
     } else {
         _primaryContextLabel.stringValue = [self formatCoolingPrimaryTelemetry:event];
         NSString *perfZh = [NSString stringWithUTF8String:lgFanPerfModeShortZh(validPerf)];
-        _secondaryContextLabel.stringValue = [NSString stringWithFormat:@"已为「%@」记住此冷却档", perfZh];
+        if (validCool == kLGFanModeSilent) {
+            _secondaryContextLabel.stringValue =
+                [NSString stringWithFormat:@"EC 硬件锁频 400MHz · 已为「%@」记住", perfZh];
+        } else {
+            _secondaryContextLabel.stringValue =
+                [NSString stringWithFormat:@"已为「%@」记住此冷却档", perfZh];
+        }
         _secondaryContextLabel.textColor = srgbColor(0.55 + 0.45 * spec.r,
                                                      0.55 + 0.45 * spec.g,
                                                      0.55 + 0.45 * spec.b,

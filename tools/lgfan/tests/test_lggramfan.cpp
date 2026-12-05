@@ -54,16 +54,17 @@ static int testSharedLayoutAndModes() {
     CHECK(sizeof(LGGramFanStatus) == 80);
     CHECK(sizeof(LGGramFanDiag) == 96);
     CHECK(LGGRAM_FAN_API_VERSION == 3u);
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.1") == 0);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.2") == 0);
     CHECK(kLGFanCmdCount == 11u);
     CHECK(kLGFanPerfCount == 3u);
     CHECK(kLGFanRpmSourceCount == 7u);
 
-    // Cooling cycle order: Low(3) -> Silent(1) -> Normal(0) -> High(2) -> Low(3)
-    CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeSilent);
-    CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeNormal);
+    // True hardware cooling cycle order (v0.3.2):
+    //   Silent(1, 0x11, 400MHz) -> Low(3, 0x33) -> Normal(0, 0x00) -> High(2, 0x22) -> Silent(1)
+    CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeLow);
+    CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeNormal);
     CHECK(lgGramFanNextMode(kLGFanModeNormal) == kLGFanModeHigh);
-    CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeLow);
+    CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeSilent);
     CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeLow);
     CHECK(lgGramFanNextMode(42u) == kLGFanModeLow);
 
@@ -582,14 +583,14 @@ static int testRaplDecodeEncodeAndTargets() {
 }
 
 static int testPerPerfCoolingMemory() {
-    // Default remembered cooling map: Eco=Low(3), Balanced=Low(3), Performance=High(2)
+    // Default remembered cooling map: Eco=Low(3), Balanced=Normal(0), Performance=High(2)
     uint32_t map[kLGFanPerfCount] = {
         lgGramDefaultCoolingForPerf(kLGFanPerfEco),
         lgGramDefaultCoolingForPerf(kLGFanPerfBalanced),
         lgGramDefaultCoolingForPerf(kLGFanPerfPerformance),
     };
     CHECK(map[kLGFanPerfEco]         == kLGFanModeLow);
-    CHECK(map[kLGFanPerfBalanced]    == kLGFanModeLow);
+    CHECK(map[kLGFanPerfBalanced]    == kLGFanModeNormal);
     CHECK(map[kLGFanPerfPerformance] == kLGFanModeHigh);
 
     // Simulate user in Balanced setting Silent cooling, switching to Performance -> Eco -> Balanced

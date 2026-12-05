@@ -22,7 +22,7 @@ static int gTestsRun = 0;
     } while (0)
 
 static int testSharedContractV3() {
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.1") == 0);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.2") == 0);
     CHECK(LGGRAM_FAN_API_VERSION == 3u);
     CHECK(sizeof(LGGramFanStatus) == 80);
     CHECK(sizeof(LGGramFanDiag) == 96);
@@ -52,11 +52,12 @@ static int testSharedContractV3() {
     CHECK(offsetof(LGGramFanDiag, mmio59A0Boot) == 80);
     CHECK(offsetof(LGGramFanDiag, mmio59A0Current) == 88);
 
-    // Cooling cycle order: Low (3) -> Silent (1) -> Normal (0) -> High (2) -> Low (3)
-    CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeSilent);
-    CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeNormal);
+    // True hardware cooling cycle order (v0.3.2):
+    //   Silent (1, 0x11, 400MHz) -> Low (3, 0x33) -> Normal (0, 0x00) -> High (2, 0x22) -> Silent (1)
+    CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeLow);
+    CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeNormal);
     CHECK(lgGramFanNextMode(kLGFanModeNormal) == kLGFanModeHigh);
-    CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeLow);
+    CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeSilent);
     CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeLow);
 
     // Performance cycle order: Eco (0) -> Balanced (1) -> Performance (2) -> Eco (0)
@@ -65,9 +66,9 @@ static int testSharedContractV3() {
     CHECK(lgGramPerfNextMode(kLGFanPerfPerformance) == kLGFanPerfEco);
     CHECK(lgGramPerfNextMode(kLGFanPerfUnknown) == kLGFanPerfBalanced);
 
-    // Default cooling per perf mode
+    // Default cooling per perf mode (v0.3.2: Balanced defaults to Normal)
     CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfEco) == kLGFanModeLow);
-    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfBalanced) == kLGFanModeLow);
+    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfBalanced) == kLGFanModeNormal);
     CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfPerformance) == kLGFanModeHigh);
 
     // Cooling map + PL2 packing/unpacking
@@ -315,9 +316,12 @@ static int testModeAndTriggerAliases() {
     uint32_t m = kLGFanModeUnknown;
     CHECK(lgFanParseMode("low", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("3", m) && m == kLGFanModeLow);
+    CHECK(lgFanParseMode("低噪", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("极静", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("silent", m) && m == kLGFanModeSilent);
     CHECK(lgFanParseMode("quiet", m) && m == kLGFanModeSilent);
+    CHECK(lgFanParseMode("无声", m) && m == kLGFanModeSilent);
+    CHECK(lgFanParseMode("安静", m) && m == kLGFanModeSilent);
     CHECK(lgFanParseMode("normal", m) && m == kLGFanModeNormal);
     CHECK(lgFanParseMode("opt", m) && m == kLGFanModeNormal);
     CHECK(lgFanParseMode("high", m) && m == kLGFanModeHigh);
@@ -462,9 +466,9 @@ static int testCliParsingV3() {
 }
 
 static int testDisplayMetadataAndOptionA() {
-    // Cooling badges
+    // Cooling badges (v0.3.2: true hardware order Silent[400MHz] -> Low -> Normal -> High)
+    CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeSilent), "SILENT · 400MHz") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeLow), "LOW") == 0);
-    CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeSilent), "SILENT") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeNormal), "NORMAL") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeHigh), "HIGH") == 0);
 
@@ -493,8 +497,8 @@ static int testDisplayMetadataAndOptionA() {
     CHECK(lgFanFormatHudFanSegment(1850u) == "风扇 1850 RPM");
     CHECK(lgFanFormatHudFanSegment(4200u) == "风扇 4200 RPM");
 
-    CHECK(lgFanModeBarLevel(kLGFanModeLow) == 1u);
-    CHECK(lgFanModeBarLevel(kLGFanModeSilent) == 2u);
+    CHECK(lgFanModeBarLevel(kLGFanModeSilent) == 1u);
+    CHECK(lgFanModeBarLevel(kLGFanModeLow) == 2u);
     CHECK(lgFanModeBarLevel(kLGFanModeNormal) == 3u);
     CHECK(lgFanModeBarLevel(kLGFanModeHigh) == 4u);
     return 0;
@@ -510,6 +514,6 @@ int main() {
     if (testCliParsingV3() != 0) return 1;
     if (testDisplayMetadataAndOptionA() != 0) return 1;
 
-    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.1 ASan/UBSan)\n", gTestsRun);
+    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.2 ASan/UBSan)\n", gTestsRun);
     return 0;
 }
