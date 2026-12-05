@@ -819,7 +819,7 @@
 				<key>BundlePath</key>
 				<string>BTLEAdvFixup.kext</string>
 				<key>Comment</key>
-				<string>Intel BLE advertising fixup for native AirDrop (0.9.11 Sequoia, requires -btleadv)</string>
+				<string>Intel BLE advertising fixup for native AirDrop (0.9.11 Sequoia, -btleadv -btleadvnodupfilter)</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
@@ -1119,7 +1119,7 @@
 				AAAAAAAAAAAAAAAAAAA=
 				</data>
 				<key>boot-args</key>
-				<string>-allow3d -disablegfxfirmware -igfxdvmt revcpu=1 alcverbs=1 -btlfxallowanyaddr -vi2c-force-polling -nodisplaysleepDC6 -nopsr -wex-lg-timing -wex-hdrleaf2 -wex-hdradapt -wex-lg-refresh -wex-ccs-fix -wex-ccs-reset -wex-aux-retry -wex-panel-wake -wex-panel-power-retry -wex-fw-lease -wex-adaptive-rps -wex-wm-fast acpi=0x01000000 -wex-d13-sleep-wells -s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixwifipm -s0ixrefclk -s0ixrtsxpm lilucpu=17 -itlwmwpa3 itlwm_he=1 -itlwmlidwake -btleadv</string>
+				<string>-allow3d -disablegfxfirmware -igfxdvmt revcpu=1 alcverbs=1 -btlfxallowanyaddr -vi2c-force-polling -nodisplaysleepDC6 -nopsr -wex-lg-timing -wex-hdrleaf2 -wex-hdradapt -wex-lg-refresh -wex-ccs-fix -wex-ccs-reset -wex-aux-retry -wex-panel-wake -wex-panel-power-retry -wex-fw-lease -wex-adaptive-rps -wex-wm-fast acpi=0x01000000 -wex-d13-sleep-wells -s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixwifipm -s0ixrefclk -s0ixrtsxpm lilucpu=17 -itlwmwpa3 itlwm_he=1 -itlwmlidwake -btleadv -btleadvnodupfilter</string>
 				<key>csr-active-config</key>
 				<data>
 				AwgAAA==
