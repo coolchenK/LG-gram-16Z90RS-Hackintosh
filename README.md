@@ -15,6 +15,7 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 - [安装步骤](#安装步骤)
 - [EFI 说明](#efi-说明)
 - [本仓库的修复补丁](#本仓库的修复补丁)
+- [上游贡献](#上游贡献)
 - [排障](#排障)
 - [目录结构](#目录结构)
 - [致谢与许可](#致谢与许可)
@@ -225,7 +226,7 @@ macOS 下挂载 LG 恢复分区：`sudo mount -t msdos /dev/disk0s9 /tmp/lgefi`�
 
 - **CPU 伪装**：`Kernel > Emulate`，`Cpuid1Data = E5060700 00008000 00000000 00000000`（Ice Lake-U `0x706E5`，保留 `EBX[23:16]=0x80` 以维持 16 逻辑核），`Cpuid1Mask = FFFFFFFF 0000FF00 00000000 00000000`；`ProvideCurrentCpuInfo = true`。此前使用 Comet Lake-S CPUID 时，XNU XCPM C-state 表会禁用 C7–C10 将 Deep Idle 锁死在 PC6；改用 Ice Lake-U CPUID 后解锁 C7–C10（实测 `CC7 99%`, `PC10 99%`）。
 - **处理器类型**：`ProcessorType = 0x0F01`。
-- **核显**：`framebuffer-patch-enable`、`framebuffer-stolenmem = 0000C003`；`AAPL00,override-no-connect` 为 256 字节 120 Hz EDID，保留原厂 DisplayID 2.0 3200×2000 @ 120 Hz 时序与 HDR 静态元数据。
+- **核显**：`framebuffer-patch-enable`、`framebuffer-stolenmem = 0000C003`；`AAPL00,override-no-connect` 为 256 字节 120 Hz EDID，保留原厂 DisplayID 1.3 3200×2000 @ 120 Hz 时序与 HDR 静态元数据。
 - **声卡**：`layout-id = 3`。
 
 ## 本仓库的修复补丁
@@ -258,13 +259,25 @@ python3 tools/build.py --release
 
 ### 2. S0ixStandby：Realtek RTS522A 读卡器芯片级断电（`patches/S0ixStandby-0.6.19-rts522a-pm.patch`）
 
-基于上游 [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) 0.6.19（`c951df4`）。LG gram 16Z90RS 上未绑驱动的 Realtek RTS522A 读卡器（`10EC:522A`，位于根端口 `00:1c.0` / PMC `SPA`）即使被置于 D3hot 仍会阻止 PMC 进入 S0i3.0（`PC10=99%` 但 `SLP_S0=0`）。新增 opt-in 参数 `-s0ixrtsxpm`，按 Linux `rts522a_force_power_down` 流程在进 D3hot 前执行芯片级时钟门控与下电（`CLK_PM_EN`、`PETXCFG`、`D3_DELINK_MODE_EN`、`PME_FORCE_CTL`、`FPDCTL ALL_POWER_DOWN`），使真 S0i3.0 驻留率从 0% 提升至 **97.7%**。
+基于上游 [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) 0.6.19（`c951df4`，已向上游提交 [PR #23](https://github.com/labrouss/S0ixStandby/pull/23)）。LG gram 16Z90RS 上未绑驱动的 Realtek RTS522A 读卡器（`10EC:522A`，位于根端口 `00:1c.0` / PMC `SPA`）即使被置于 D3hot 仍会阻止 PMC 进入 S0i3.0（`PC10=99%` 但 `SLP_S0=0`）。新增 opt-in 参数 `-s0ixrtsxpm`，按 Linux `rts522a_force_power_down` 流程在进 D3hot 前执行芯片级时钟门控与下电（`CLK_PM_EN`、`PETXCFG`、`D3_DELINK_MODE_EN`、`PME_FORCE_CTL`、`FPDCTL ALL_POWER_DOWN`），使真 S0i3.0 驻留率从 0% 提升至 **97.7%**。
 
 ### 3. VoodooI2CHID / IntelBTPatcher / 扬声器服务
 
 - `patches/VoodooI2CHID-lg-gram-ptp-fix.patch`：修复 TOPS0102 触控板 Precision Touchpad Input Mode 与 Selective Reporting 写入长度，解决开机偶发无响应。
 - `patches/IntelBTPatcher-2.5.3-intel-only-filter.patch`：限定仅拦截 Intel 蓝牙设备 `deviceRequest`，避免 Sequoia 下引发 USB 键盘/外设异常。
 - `tools/audio/lggram-audiod.swift`：开机及唤醒后自动通过 `ALCUserClientProvider`（`alcverbs=1`）初始化 4 颗智能功放并打开 0x17 引脚。
+- *说明*：`patches/` 目录中的 `WhateverXe-0.7.0-*` / `0.8.0-*` 补丁为早期版本历史归档，当前 EFI 以 `WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch` 为准。
+
+## 上游贡献
+
+本机排查出的通用 Display 13 / TGL / S0ix 修复均已基于上游最新版本（WhateverXe 0.8.7 `9092eb4` 与 S0ixStandby 0.6.19）整理为独立干净分支、补齐单元测试并提交给上游仓库：
+
+| 上游仓库 | PR / Issue | 对应分支与内容 |
+|---|---|---|
+| [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | [#297](https://github.com/b00t0x/WhateverXe/issues/297) | [`fix/display13-external-mbus-hidpi-and-wm`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/display13-external-mbus-hidpi-and-wm)：Display 13 外接屏 MBUS 2×2 成对供电、GPU 缩放 `fb+0x4340`、管线缩放与 2-PPC CDCLK 水印修复 |
+| [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | [#298](https://github.com/b00t0x/WhateverXe/issues/298) | [`fix/tgl-ccs0-forcewake-underflow`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/tgl-ccs0-forcewake-underflow)：修复 `gatherKeyRingData(CCS0)` 的 SafeForceWake domain-4 引用计数下溢 |
+| [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | [#299](https://github.com/b00t0x/WhateverXe/issues/299)（关联 [#286](https://github.com/b00t0x/WhateverXe/issues/286)） | [`fix/display13-s0ix-sleep-wells-and-dbuf`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/display13-s0ix-sleep-wells-and-dbuf) 与 [`fix/tgl-csb-s0ix-wake`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/tgl-csb-s0ix-wake)：Display 13 S0ix 睡眠电源域释放 / DC9 恢复 / 唤醒双 Slice 零竖条，以及 TGL CSB12 唤醒延迟重置 |
+| [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | [PR #23](https://github.com/labrouss/S0ixStandby/pull/23) | Realtek RTS522A 读卡器芯片级断电（`-s0ixrtsxpm`） |
 
 ## 排障
 
@@ -330,6 +343,10 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 - **CPU topology & power management**: `CpuTopologyRebuild` 2.0.2 + `CPUFriend` 1.3.0 (`EPP=0x20`, `perf-bias=0x03`).
 - **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (both GPU-scaled and pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (fixes Display 13 MBUS 2×2 slice-pair power in `Display13DBUF::requiredSlices`, GPU-scaled `fb+0x4340` logical surfaces in `Display13FBMemory::nativeLogicalSurface`, and pipe-scaler downscaling + 2 pixels/CDCLK budget in `Display13WM`).
 - **Peripherals**: I2C touchpad (polling mode + PTP fix), speakers (`tools/audio` initializes the 4 smart amps on boot & wake), Wi-Fi (`AirportItlwm`), Bluetooth (`IntelBluetoothFirmware` 2.5.3 + Intel-only `IntelBTPatcher` filter), NVMe, battery, camera, USB.
+
+**Upstream contributions**:
+- WhateverXe (clean `0.8.7`-based branches with CPU tests): [b00t0x/WhateverXe#297](https://github.com/b00t0x/WhateverXe/issues/297) (external display MBUS 2×2 / GPU-scaled HiDPI / pipe-scaler & 2-PPC WM), [#298](https://github.com/b00t0x/WhateverXe/issues/298) (`gatherKeyRingData(CCS0)` SafeForceWake underflow), [#299](https://github.com/b00t0x/WhateverXe/issues/299) (Display 13 S0ix sleep wells / DC9 restore / 2-slice Planar wake + TGL CSB wake, related to [#286](https://github.com/b00t0x/WhateverXe/issues/286)).
+- S0ixStandby: [labrouss/S0ixStandby#23](https://github.com/labrouss/S0ixStandby/pull/23) (`-s0ixrtsxpm` Realtek RTS522A power-down).
 
 **Known issues / not working**:
 - Apple's Intel TGL framebuffer disables DSC (`DSCSupport=0`) and does not parse HDMI 2.1 `HF-EEODB` extension-block overrides: for 5120×1440 @ 120 Hz ultrawide monitors, use a direct 4-lane Type-C → DisplayPort 1.4 cable (with monitor OSD set to a non-DSC refresh rate) or a standard `/Library/Displays/Contents/Resources/Overrides/` DisplayID 1.3 override over HDMI 2.0.

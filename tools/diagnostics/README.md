@@ -11,7 +11,7 @@ clang -fobjc-arc -O1 -Wno-deprecated-declarations probe-display.m -o probe-displ
 
 重点看 `potentialEDR`、`currentEDR` 与当前像素编码。`potentialEDR > 1` 才表明当前系统向应用提供 EDR 能力；值为 1 不能证明面板硬件不支持 HDR。CGDisplayMode 的像素编码是当前模式信息，不是全部底层色深能力。
 
-当前 16Z90RS 的原厂 256 字节 EDID 包含 DisplayID 2.0、10 bpc、PQ、BT.2020 RGB 和 HDR 静态元数据。恢复完整 EDID 后显示正常，但 HDR 仍未开放。不要用虚构的 HDR 开关或猜测的峰值亮度替代原厂声明。
+当前 16Z90RS 的原厂 256 字节 EDID 包含 DisplayID 1.3（3200×2000 @ 120 Hz）、10 bpc、PQ、BT.2020 RGB 和 HDR 静态元数据。配合本仓库的 `-wex-hdrleaf2 -wex-hdradapt` 启动参数修正 CoreDisplay 代数判断后，`potentialEDR` 与 QuickTime 播放 PQ 10-bit HEVC 时的实时 `currentEDR` 均已达到 `2.0`。不要用虚构的 HDR 开关或猜测的峰值亮度替代原厂声明。
 
 ## 强制 HEVC 硬件解码
 
