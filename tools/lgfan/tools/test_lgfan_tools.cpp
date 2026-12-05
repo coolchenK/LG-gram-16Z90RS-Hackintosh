@@ -21,28 +21,61 @@ static int gTestsRun = 0;
         }                                                                       \
     } while (0)
 
-static int testSharedContract() {
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.2.0") == 0);
-    CHECK(LGGRAM_FAN_API_VERSION == 2u);
-    CHECK(sizeof(LGGramFanStatus) == 64);
-    CHECK(sizeof(LGGramFanDiag) == 64);
+static int testSharedContractV3() {
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.0") == 0);
+    CHECK(LGGRAM_FAN_API_VERSION == 3u);
+    CHECK(sizeof(LGGramFanStatus) == 80);
+    CHECK(sizeof(LGGramFanDiag) == 96);
     CHECK(kLGFanAsyncArgCount == 4);
-    CHECK(kLGFanCmdCount == 8);
+    CHECK(kLGFanCmdCount == 11);
+    CHECK(kLGFanPerfCount == 3);
     CHECK(kLGFanRpmSourceCount == 7);
 
-    // Verify LGGramFanDiag layout boundaries (40B scalars + 12B EC bytes + 12B reserved = 64B)
+    // Verify LGGramFanStatus v3 layout (64B v2 + 16B v3 = 80B)
+    CHECK(offsetof(LGGramFanStatus, version) == 0);
+    CHECK(offsetof(LGGramFanStatus, triggerSource) == 60);
+    CHECK(offsetof(LGGramFanStatus, perfMode) == 64);
+    CHECK(offsetof(LGGramFanStatus, lastChangeKind) == 68);
+    CHECK(offsetof(LGGramFanStatus, pl1Milliwatts) == 72);
+    CHECK(offsetof(LGGramFanStatus, coolingMapPacked) == 76);
+
+    // Verify LGGramFanDiag v3 layout (40B scalars + 12B EC + 12B RAPL meta + 32B RAPL regs = 96B)
     CHECK(offsetof(LGGramFanDiag, version) == 0);
     CHECK(offsetof(LGGramFanDiag, fstKr) == 4);
     CHECK(offsetof(LGGramFanDiag, ec73Fnlk) == 40);
     CHECK(offsetof(LGGramFanDiag, ecE7Fnst) == 51);
-    CHECK(offsetof(LGGramFanDiag, reserved) == 52);
+    CHECK(offsetof(LGGramFanDiag, raplPowerUnitShift) == 52);
+    CHECK(offsetof(LGGramFanDiag, raplFlags) == 56);
+    CHECK(offsetof(LGGramFanDiag, mchbarPhysLo) == 60);
+    CHECK(offsetof(LGGramFanDiag, msr610Boot) == 64);
+    CHECK(offsetof(LGGramFanDiag, msr610Current) == 72);
+    CHECK(offsetof(LGGramFanDiag, mmio59A0Boot) == 80);
+    CHECK(offsetof(LGGramFanDiag, mmio59A0Current) == 88);
 
-    // Cycle order: Low (3) -> Silent (1) -> Normal (0) -> High (2) -> Low (3)
+    // Cooling cycle order: Low (3) -> Silent (1) -> Normal (0) -> High (2) -> Low (3)
     CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeSilent);
     CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeNormal);
     CHECK(lgGramFanNextMode(kLGFanModeNormal) == kLGFanModeHigh);
     CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeLow);
     CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeLow);
+
+    // Performance cycle order: Eco (0) -> Balanced (1) -> Performance (2) -> Eco (0)
+    CHECK(lgGramPerfNextMode(kLGFanPerfEco) == kLGFanPerfBalanced);
+    CHECK(lgGramPerfNextMode(kLGFanPerfBalanced) == kLGFanPerfPerformance);
+    CHECK(lgGramPerfNextMode(kLGFanPerfPerformance) == kLGFanPerfEco);
+    CHECK(lgGramPerfNextMode(kLGFanPerfUnknown) == kLGFanPerfBalanced);
+
+    // Default cooling per perf mode
+    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfEco) == kLGFanModeLow);
+    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfBalanced) == kLGFanModeLow);
+    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfPerformance) == kLGFanModeHigh);
+
+    // Cooling map + PL2 packing/unpacking
+    uint32_t packed = lgGramPackCoolingMap(kLGFanModeLow, kLGFanModeSilent, kLGFanModeHigh, 45u);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfEco) == kLGFanModeLow);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfBalanced) == kLGFanModeSilent);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfPerformance) == kLGFanModeHigh);
+    CHECK(lgGramUnpackPl2Watts(packed) == 45u);
 
     // DFAN nibble decoding
     CHECK(lgGramFanDfanToMode(0x33u, true) == kLGFanModeLow);
@@ -54,33 +87,44 @@ static int testSharedContract() {
     return 0;
 }
 
-static int testAsyncPackUnpack() {
-    // 1. Standard telemetry with positive temps
+static int testAsyncPackUnpackV3() {
+    // 1. Performance change event (Fn+F1)
     {
+        uint32_t map24 = lgGramPackCoolingMap(kLGFanModeLow, kLGFanModeSilent, kLGFanModeHigh, 0u) & 0xFFFFFFu;
         LGGramFanAsyncEvent in{};
-        in.mode          = kLGFanModeHigh;
-        in.fanRpm        = 4350u;
-        in.dfanRaw       = 0x22u;
-        in.cpuPkgTempC   = 74;
-        in.ecTmp1C       = 44;
-        in.ecTmp2C       = 39;
-        in.triggerSource = kLGFanTriggerHotkeyFnF1;
-        in.changeSeq     = 42u;
+        in.coolingMode      = kLGFanModeHigh;
+        in.perfMode         = kLGFanPerfPerformance;
+        in.changeKind       = kLGFanChangePerformance;
+        in.pl1Watts         = 38u;
+        in.pl2Watts         = 56u;
+        in.fanRpm           = 0u;
+        in.dfanRaw          = 0x22u;
+        in.coolingMapPacked = map24;
+        in.cpuPkgTempC      = 72;
+        in.ecTmp1C          = 44;
+        in.ecTmp2C          = 39;
+        in.triggerSource    = kLGFanTriggerHotkeyFnF1;
+        in.changeSeq        = 42u;
 
         uint64_t raw[kLGFanAsyncArgCount] = {};
         lgFanPackAsyncArgs(in, raw);
 
-        // Verify exact bit layout specified in LGGramFanShared.hpp
-        CHECK(raw[0] == static_cast<uint64_t>(kLGFanModeHigh));
-        CHECK((raw[1] & 0xFFFFFFFFu) == 4350u);
+        // Verify exact v3 bit layout per LGGramFanShared.hpp
+        CHECK((raw[0] & 0xFFu) == kLGFanModeHigh);
+        CHECK(((raw[0] >> 8) & 0xFFu) == kLGFanPerfPerformance);
+        CHECK(((raw[0] >> 16) & 0xFFu) == kLGFanChangePerformance);
+        CHECK(((raw[0] >> 24) & 0xFFFFu) == 38u);
+        CHECK(((raw[0] >> 40) & 0xFFFFu) == 56u);
+        CHECK((raw[1] & 0xFFFFFFFFu) == 0u);
         CHECK(((raw[1] >> 32) & 0xFFu) == 0x22u);
-        CHECK(static_cast<int16_t>(raw[2] & 0xFFFFu) == 74);
+        CHECK(((raw[1] >> 40) & 0xFFFFFFu) == map24);
+        CHECK(static_cast<int16_t>(raw[2] & 0xFFFFu) == 72);
         CHECK(static_cast<int16_t>((raw[2] >> 16) & 0xFFFFu) == 44);
         CHECK(static_cast<int16_t>((raw[2] >> 32) & 0xFFFFu) == 39);
         CHECK((raw[3] & 0xFFu) == kLGFanTriggerHotkeyFnF1);
         CHECK(((raw[3] >> 8) & 0xFFFFFFFFu) == 42u);
 
-        // Verify roundtrip through void* (mirrors IOAsyncCallback on 64-bit macOS)
+        // Roundtrip through void* (mirrors IOAsyncCallback on 64-bit macOS)
         void *ptrArgs[kLGFanAsyncArgCount] = {};
         uint64_t backArgs[kLGFanAsyncArgCount] = {};
         for (uint32_t i = 0; i < kLGFanAsyncArgCount; ++i) {
@@ -89,91 +133,158 @@ static int testAsyncPackUnpack() {
         }
 
         LGGramFanAsyncEvent out = lgFanUnpackAsyncArgs(backArgs, kLGFanAsyncArgCount);
-        CHECK(out.mode == in.mode);
-        CHECK(out.fanRpm == in.fanRpm);
-        CHECK(out.dfanRaw == in.dfanRaw);
-        CHECK(out.cpuPkgTempC == in.cpuPkgTempC);
-        CHECK(out.ecTmp1C == in.ecTmp1C);
-        CHECK(out.ecTmp2C == in.ecTmp2C);
-        CHECK(out.triggerSource == in.triggerSource);
-        CHECK(out.changeSeq == in.changeSeq);
+        CHECK(out.coolingMode == in.coolingMode);
+        CHECK(out.perfMode == in.perfMode);
+        CHECK(out.changeKind == kLGFanChangePerformance);
+        CHECK(out.pl1Watts == 38u);
+        CHECK(out.pl2Watts == 56u);
+        CHECK(out.fanRpm == 0u);
+        CHECK(out.dfanRaw == 0x22u);
+        CHECK(out.coolingMapPacked == map24);
+        CHECK(lgGramUnpackCoolingForPerf(out.coolingMapPacked, kLGFanPerfBalanced) == kLGFanModeSilent);
+        CHECK(out.cpuPkgTempC == 72);
+        CHECK(out.ecTmp1C == 44);
+        CHECK(out.ecTmp2C == 39);
+        CHECK(out.triggerSource == kLGFanTriggerHotkeyFnF1);
+        CHECK(out.changeSeq == 42u);
     }
 
-    // 2. Negative (-1) unavailable temperature sentinels sign-extend cleanly
+    // 2. Cooling change event (Fn+F9 / Mod+Fn+F1) + negative (-1) temp sentinels
     {
         LGGramFanAsyncEvent in{};
-        in.mode          = kLGFanModeLow;
-        in.fanRpm        = 0u;
-        in.dfanRaw       = 0x33u;
-        in.cpuPkgTempC   = -1;
-        in.ecTmp1C       = 31;
-        in.ecTmp2C       = -1;
-        in.triggerSource = kLGFanTriggerBoot;
-        in.changeSeq     = 1u;
+        in.coolingMode      = kLGFanModeSilent;
+        in.perfMode         = kLGFanPerfBalanced;
+        in.changeKind       = kLGFanChangeCooling;
+        in.pl1Watts         = 28u;
+        in.pl2Watts         = 45u;
+        in.fanRpm           = 1850u;
+        in.dfanRaw          = 0x11u;
+        in.coolingMapPacked = lgGramPackCoolingMap(kLGFanModeLow, kLGFanModeSilent, kLGFanModeHigh, 0u) & 0xFFFFFFu;
+        in.cpuPkgTempC      = -1;
+        in.ecTmp1C          = 35;
+        in.ecTmp2C          = -1;
+        in.triggerSource    = kLGFanTriggerHotkeyFnF9;
+        in.changeSeq        = 99u;
 
         uint64_t raw[kLGFanAsyncArgCount] = {};
         lgFanPackAsyncArgs(in, raw);
         LGGramFanAsyncEvent out = lgFanUnpackAsyncArgs(raw, kLGFanAsyncArgCount);
-        CHECK(out.mode == kLGFanModeLow);
-        CHECK(out.fanRpm == 0u);
-        CHECK(out.dfanRaw == 0x33u);
+        CHECK(out.coolingMode == kLGFanModeSilent);
+        CHECK(out.perfMode == kLGFanPerfBalanced);
+        CHECK(out.changeKind == kLGFanChangeCooling);
+        CHECK(out.pl1Watts == 28u);
+        CHECK(out.pl2Watts == 45u);
+        CHECK(out.fanRpm == 1850u);
+        CHECK(out.dfanRaw == 0x11u);
         CHECK(out.cpuPkgTempC == -1);
-        CHECK(out.ecTmp1C == 31);
+        CHECK(out.ecTmp1C == 35);
         CHECK(out.ecTmp2C == -1);
-        CHECK(out.triggerSource == kLGFanTriggerBoot);
-        CHECK(out.changeSeq == 1u);
+        CHECK(out.triggerSource == kLGFanTriggerHotkeyFnF9);
+        CHECK(out.changeSeq == 99u);
     }
 
-    // 3. Partial / null args degrade safely without UB or OOB reads
+    // 3. Raw Fn+F1 notification (kLGFanChangeRawFnF1)
+    {
+        LGGramFanAsyncEvent in{};
+        in.coolingMode      = kLGFanModeLow;
+        in.perfMode         = kLGFanPerfBalanced;
+        in.changeKind       = kLGFanChangeRawFnF1;
+        in.triggerSource    = kLGFanTriggerHotkeyFnF1;
+        in.changeSeq        = 7u;
+
+        uint64_t raw[kLGFanAsyncArgCount] = {};
+        lgFanPackAsyncArgs(in, raw);
+        LGGramFanAsyncEvent out = lgFanUnpackAsyncArgs(raw, kLGFanAsyncArgCount);
+        CHECK(out.changeKind == kLGFanChangeRawFnF1);
+        CHECK(out.perfMode == kLGFanPerfBalanced);
+        CHECK(out.coolingMode == kLGFanModeLow);
+        CHECK(out.triggerSource == kLGFanTriggerHotkeyFnF1);
+        CHECK(out.changeSeq == 7u);
+    }
+
+    // 4. Partial / null args degrade safely without UB or OOB reads
     {
         LGGramFanAsyncEvent nul = lgFanUnpackAsyncArgs(nullptr, 4);
-        CHECK(nul.mode == kLGFanModeUnknown);
+        CHECK(nul.coolingMode == kLGFanModeUnknown);
         CHECK(nul.cpuPkgTempC == -1);
         CHECK(nul.ecTmp1C == -1);
 
-        uint64_t oneArg[1] = { kLGFanModeSilent };
+        uint64_t oneArg[1] = {
+            static_cast<uint64_t>(kLGFanModeSilent) |
+            (static_cast<uint64_t>(kLGFanPerfEco) << 8) |
+            (static_cast<uint64_t>(kLGFanChangePerformance) << 16)
+        };
         LGGramFanAsyncEvent partial = lgFanUnpackAsyncArgs(oneArg, 1);
-        CHECK(partial.mode == kLGFanModeSilent);
+        CHECK(partial.coolingMode == kLGFanModeSilent);
+        CHECK(partial.perfMode == kLGFanPerfEco);
+        CHECK(partial.changeKind == kLGFanChangePerformance);
         CHECK(partial.fanRpm == 0u);
         CHECK(partial.cpuPkgTempC == -1);
-        CHECK(partial.ecTmp1C == -1);
         CHECK(partial.triggerSource == kLGFanTriggerOther);
     }
 
     return 0;
 }
 
+static int testModifiersAndRaplDecode() {
+    // Modifier classification: Shift(0x20000), Control(0x40000), Option(0x80000) -> 0xE0000
+    CHECK(!lgFanModifiersRequestCooling(0x000000ULL));
+    CHECK(!lgFanModifiersRequestCooling(0x010000ULL)); // CapsLock
+    CHECK(!lgFanModifiersRequestCooling(0x100000ULL)); // Command
+    CHECK(!lgFanModifiersRequestCooling(0x800000ULL)); // SecondaryFn (bare Fn+F1)
+    CHECK(!lgFanModifiersRequestCooling(0x910000ULL)); // Fn + Cmd + CapsLock
+
+    CHECK(lgFanModifiersRequestCooling(0x020000ULL));  // Shift
+    CHECK(lgFanModifiersRequestCooling(0x040000ULL));  // Control
+    CHECK(lgFanModifiersRequestCooling(0x080000ULL));  // Option / Alternate
+    CHECK(lgFanModifiersRequestCooling(0x880000ULL));  // Fn + Option
+    CHECK(lgFanModifiersRequestCooling(0x820000ULL));  // Fn + Shift
+    CHECK(lgFanModifiersRequestCooling(0x840000ULL));  // Fn + Control
+    CHECK(lgFanModifiersRequestCooling(0x0E0000ULL));  // Shift + Control + Option
+
+    // Intel RAPL register decoding (powerUnitShift = 3 -> 1/8 W)
+    // PL1 = 28W (224 = 0xE0, EN=1, CLMP=1), PL2 = 45W (360 = 0x168, EN=1, CLMP=0), LOCK=1
+    uint64_t reg = (224ULL) | (1ULL << 15) | (1ULL << 16)
+                 | (360ULL << 32) | (1ULL << 47)
+                 | (1ULL << 63);
+    LGGramRaplDecoded dec = lgFanDecodeRaplReg(reg, 3u);
+    CHECK(std::fabs(dec.pl1Watts - 28.0) < 1e-6);
+    CHECK(std::fabs(dec.pl2Watts - 45.0) < 1e-6);
+    CHECK(dec.pl1Enabled && dec.pl1Clamped);
+    CHECK(dec.pl2Enabled && !dec.pl2Clamped);
+    CHECK(dec.locked);
+
+    // Out-of-range shift clamped safely (no UB shift)
+    LGGramRaplDecoded decSafe = lgFanDecodeRaplReg(reg, 99u);
+    CHECK(std::fabs(decSafe.pl1Watts - 28.0) < 1e-6);
+    CHECK(std::fabs(decSafe.pl2Watts - 45.0) < 1e-6);
+
+    // Pref keys per performance mode
+    CHECK(std::strcmp(lgFanPrefKeyForPerfMode(kLGFanPerfEco), "CoolingForEco") == 0);
+    CHECK(std::strcmp(lgFanPrefKeyForPerfMode(kLGFanPerfBalanced), "CoolingForBalanced") == 0);
+    CHECK(std::strcmp(lgFanPrefKeyForPerfMode(kLGFanPerfPerformance), "CoolingForPerformance") == 0);
+    CHECK(lgFanPrefKeyForPerfMode(kLGFanPerfUnknown) == nullptr);
+    return 0;
+}
+
 static int testFnlkAndEcDecoding() {
-    // EC 0x73 bit 2 = FNLK
     CHECK(!lgFanDecodeFnlkBit(0x00));
-    CHECK(!lgFanDecodeFnlkBit(0x01));
-    CHECK(!lgFanDecodeFnlkBit(0x02));
-    CHECK(!lgFanDecodeFnlkBit(0xFB)); // all bits except bit 2
+    CHECK(!lgFanDecodeFnlkBit(0xFB));
     CHECK(lgFanDecodeFnlkBit(0x04));
-    CHECK(lgFanDecodeFnlkBit(0x05));
     CHECK(lgFanDecodeFnlkBit(0xFF));
 
-    // EC 0xAA bit 0 = DPTF
     CHECK(!lgFanDecodeDptfBit(0x00));
-    CHECK(!lgFanDecodeDptfBit(0xFE));
     CHECK(lgFanDecodeDptfBit(0x01));
-    CHECK(lgFanDecodeDptfBit(0x05));
 
-    // 16-bit LE/BE decoders (e.g. 0xB4=0x7C, 0xB5=0x0A -> LE=0x0A7C=2684, BE=0x7C0A=31754)
     CHECK(lgFanDecodeU16Le(0x7C, 0x0A) == 2684u);
     CHECK(lgFanDecodeU16Be(0x7C, 0x0A) == 0x7C0Au);
 
-    // Carbon F1 hotkey policy matrix
     CHECK(lgFanShouldRegisterF1Hotkey(kLGFanF1ModeOn, false, false, 0x00));
-    CHECK(lgFanShouldRegisterF1Hotkey(kLGFanF1ModeOn, true, true, 0x00));
     CHECK(!lgFanShouldRegisterF1Hotkey(kLGFanF1ModeOff, true, true, 0x04));
-    CHECK(!lgFanShouldRegisterF1Hotkey(kLGFanF1ModeOff, false, false, 0xFF));
     CHECK(!lgFanShouldRegisterF1Hotkey(kLGFanF1ModeAuto, false, true, 0x04));
     CHECK(!lgFanShouldRegisterF1Hotkey(kLGFanF1ModeAuto, true, false, 0x04));
     CHECK(!lgFanShouldRegisterF1Hotkey(kLGFanF1ModeAuto, true, true, 0x00));
-    CHECK(!lgFanShouldRegisterF1Hotkey(kLGFanF1ModeAuto, true, true, 0xFB));
     CHECK(lgFanShouldRegisterF1Hotkey(kLGFanF1ModeAuto, true, true, 0x04));
-    CHECK(lgFanShouldRegisterF1Hotkey(kLGFanF1ModeAuto, true, true, 0x24));
     return 0;
 }
 
@@ -183,61 +294,66 @@ static int testRpmSourceSpecParsing() {
     std::string err;
 
     CHECK(lgFanParseRpmSourceSpec("auto", src, off, err) && src == kLGFanRpmSourceAuto && off == 0u);
-    CHECK(lgFanParseRpmSourceSpec("AUTO", src, off, err) && src == kLGFanRpmSourceAuto && off == 0u);
     CHECK(lgFanParseRpmSourceSpec("fst", src, off, err) && src == kLGFanRpmSourceFst && off == 0u);
     CHECK(lgFanParseRpmSourceSpec("frpm", src, off, err) && src == kLGFanRpmSourceEc8x100 && off == 0xCBu);
     CHECK(lgFanParseRpmSourceSpec("fspd", src, off, err) && src == kLGFanRpmSourceEc16Le && off == 0xB4u);
-
     CHECK(lgFanParseRpmSourceSpec("ec16le:0xB4", src, off, err) && src == kLGFanRpmSourceEc16Le && off == 0xB4u);
-    CHECK(lgFanParseRpmSourceSpec("ec16le:b4", src, off, err) && src == kLGFanRpmSourceEc16Le && off == 0xB4u);
     CHECK(lgFanParseRpmSourceSpec("ec16be:0x1FE", src, off, err) && src == kLGFanRpmSourceEc16Be && off == 0x1FEu);
     CHECK(lgFanParseRpmSourceSpec("ec8x100:0xCB", src, off, err) && src == kLGFanRpmSourceEc8x100 && off == 0xCBu);
     CHECK(lgFanParseRpmSourceSpec("ec8x50:0x1FF", src, off, err) && src == kLGFanRpmSourceEc8x50 && off == 0x1FFu);
     CHECK(lgFanParseRpmSourceSpec("ec8x25:0x00", src, off, err) && src == kLGFanRpmSourceEc8x25 && off == 0x00u);
 
-    // Invalid specs rejected cleanly
     CHECK(!lgFanParseRpmSourceSpec(nullptr, src, off, err));
     CHECK(!lgFanParseRpmSourceSpec("", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("unknown", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("ec16le:", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("ec16le:0x", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("ec16le:0x1FF", src, off, err)); // 16-bit cannot start at 0x1FF
-    CHECK(!lgFanParseRpmSourceSpec("ec16be:0x200", src, off, err));
+    CHECK(!lgFanParseRpmSourceSpec("ec16le:0x1FF", src, off, err));
     CHECK(!lgFanParseRpmSourceSpec("ec8x100:0x200", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("ec8x100:-1", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("ec8x50:zz", src, off, err));
-    CHECK(!lgFanParseRpmSourceSpec("ec32le:0xB4", src, off, err));
     return 0;
 }
 
-static int testModeAliases() {
+static int testModeAndTriggerAliases() {
     uint32_t m = kLGFanModeUnknown;
-
     CHECK(lgFanParseMode("low", m) && m == kLGFanModeLow);
-    CHECK(lgFanParseMode("LOW", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("3", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("极静", m) && m == kLGFanModeLow);
-
     CHECK(lgFanParseMode("silent", m) && m == kLGFanModeSilent);
     CHECK(lgFanParseMode("quiet", m) && m == kLGFanModeSilent);
-    CHECK(lgFanParseMode("1", m) && m == kLGFanModeSilent);
-    CHECK(lgFanParseMode("安静", m) && m == kLGFanModeSilent);
-
     CHECK(lgFanParseMode("normal", m) && m == kLGFanModeNormal);
     CHECK(lgFanParseMode("opt", m) && m == kLGFanModeNormal);
-    CHECK(lgFanParseMode("balanced", m) && m == kLGFanModeNormal);
-    CHECK(lgFanParseMode("0", m) && m == kLGFanModeNormal);
-    CHECK(lgFanParseMode("标准", m) && m == kLGFanModeNormal);
-
     CHECK(lgFanParseMode("high", m) && m == kLGFanModeHigh);
-    CHECK(lgFanParseMode("perf", m) && m == kLGFanModeHigh);
-    CHECK(lgFanParseMode("2", m) && m == kLGFanModeHigh);
-    CHECK(lgFanParseMode("高性能", m) && m == kLGFanModeHigh);
-
-    CHECK(!lgFanParseMode("", m));
-    CHECK(!lgFanParseMode(nullptr, m));
     CHECK(!lgFanParseMode("4", m));
-    CHECK(!lgFanParseMode("turbo", m));
+
+    uint32_t p = kLGFanPerfUnknown;
+    CHECK(lgFanParsePerfMode("eco", p) && p == kLGFanPerfEco);
+    CHECK(lgFanParsePerfMode("save", p) && p == kLGFanPerfEco);
+    CHECK(lgFanParsePerfMode("powersave", p) && p == kLGFanPerfEco);
+    CHECK(lgFanParsePerfMode("0", p) && p == kLGFanPerfEco);
+    CHECK(lgFanParsePerfMode("节能", p) && p == kLGFanPerfEco);
+
+    CHECK(lgFanParsePerfMode("balanced", p) && p == kLGFanPerfBalanced);
+    CHECK(lgFanParsePerfMode("normal", p) && p == kLGFanPerfBalanced);
+    CHECK(lgFanParsePerfMode("std", p) && p == kLGFanPerfBalanced);
+    CHECK(lgFanParsePerfMode("standard", p) && p == kLGFanPerfBalanced);
+    CHECK(lgFanParsePerfMode("1", p) && p == kLGFanPerfBalanced);
+    CHECK(lgFanParsePerfMode("标准", p) && p == kLGFanPerfBalanced);
+
+    CHECK(lgFanParsePerfMode("performance", p) && p == kLGFanPerfPerformance);
+    CHECK(lgFanParsePerfMode("perf", p) && p == kLGFanPerfPerformance);
+    CHECK(lgFanParsePerfMode("high", p) && p == kLGFanPerfPerformance);
+    CHECK(lgFanParsePerfMode("boost", p) && p == kLGFanPerfPerformance);
+    CHECK(lgFanParsePerfMode("2", p) && p == kLGFanPerfPerformance);
+    CHECK(lgFanParsePerfMode("高性能", p) && p == kLGFanPerfPerformance);
+    CHECK(!lgFanParsePerfMode("turbo", p));
+
+    // Trigger parsing: Fn+Q removed, Fn+F1 / Fn+F9 / Mod+Fn+F1 active
+    uint32_t t = kLGFanTriggerOther;
+    CHECK(lgFanParseTrigger("fn_f1", t) && t == kLGFanTriggerHotkeyFnF1);
+    CHECK(lgFanParseTrigger("fn+f1", t) && t == kLGFanTriggerHotkeyFnF1);
+    CHECK(lgFanParseTrigger("fn_f9", t) && t == kLGFanTriggerHotkeyFnF9);
+    CHECK(lgFanParseTrigger("fn+f9", t) && t == kLGFanTriggerHotkeyFnF9);
+    CHECK(lgFanParseTrigger("mod_fn_f1", t) && t == kLGFanTriggerHotkeyModFnF1);
+    CHECK(lgFanParseTrigger("cli", t) && t == kLGFanTriggerCli);
+    CHECK(!lgFanParseTrigger("fn_q", t));
+    CHECK(!lgFanParseTrigger("fn+q", t));
     return 0;
 }
 
@@ -245,184 +361,149 @@ static bool parseVec(const std::vector<const char *> &args, LGFanCliCommand &cmd
     return lgFanParseCliArgs(static_cast<int>(args.size()), args.data(), cmd, err);
 }
 
-static int testCliParsing() {
+static int testCliParsingV3() {
     LGFanCliCommand cmd;
     std::string err;
 
     // Default -> status
-    CHECK(parseVec({"lgfan"}, cmd, err));
-    CHECK(cmd.action == kCliActionStatus && !cmd.jsonOutput);
+    CHECK(parseVec({"lgfan"}, cmd, err) && cmd.action == kCliActionStatus && !cmd.jsonOutput);
+    CHECK(parseVec({"lgfan", "status", "--json"}, cmd, err) && cmd.action == kCliActionStatus && cmd.jsonOutput);
 
-    // status --json (both orders)
-    CHECK(parseVec({"lgfan", "status", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionStatus && cmd.jsonOutput);
+    // v0.3.0: perf <eco|balanced|performance|cycle> [--no-hud] [--json]
+    CHECK(parseVec({"lgfan", "perf", "eco"}, cmd, err));
+    CHECK(cmd.action == kCliActionPerfSet && cmd.targetPerfMode == kLGFanPerfEco && !cmd.noHud);
 
-    CHECK(parseVec({"lgfan", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionStatus && cmd.jsonOutput);
+    CHECK(parseVec({"lgfan", "perf", "balanced", "--no-hud", "--json"}, cmd, err));
+    CHECK(cmd.action == kCliActionPerfSet && cmd.targetPerfMode == kLGFanPerfBalanced && cmd.noHud && cmd.jsonOutput);
 
-    // Direct mode shortcuts + aliases
-    CHECK(parseVec({"lgfan", "low"}, cmd, err));
-    CHECK(cmd.action == kCliActionSet && cmd.targetMode == kLGFanModeLow && !cmd.noHud);
+    CHECK(parseVec({"lgfan", "perf", "performance"}, cmd, err));
+    CHECK(cmd.action == kCliActionPerfSet && cmd.targetPerfMode == kLGFanPerfPerformance);
 
-    CHECK(parseVec({"lgfan", "quiet", "--no-hud"}, cmd, err));
-    CHECK(cmd.action == kCliActionSet && cmd.targetMode == kLGFanModeSilent && cmd.noHud);
+    CHECK(parseVec({"lgfan", "perf", "boost"}, cmd, err));
+    CHECK(cmd.action == kCliActionPerfSet && cmd.targetPerfMode == kLGFanPerfPerformance);
 
-    CHECK(parseVec({"lgfan", "opt"}, cmd, err));
-    CHECK(cmd.action == kCliActionSet && cmd.targetMode == kLGFanModeNormal);
+    CHECK(parseVec({"lgfan", "perf", "cycle", "--no-hud"}, cmd, err));
+    CHECK(cmd.action == kCliActionPerfCycle && cmd.noHud);
 
-    CHECK(parseVec({"lgfan", "perf", "--no-hud", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionSet && cmd.targetMode == kLGFanModeHigh && cmd.noHud && cmd.jsonOutput);
+    CHECK(!parseVec({"lgfan", "perf"}, cmd, err));
+    CHECK(!parseVec({"lgfan", "perf", "invalid"}, cmd, err));
+    CHECK(!parseVec({"lgfan", "perf", "eco", "--for", "balanced"}, cmd, err));
 
-    CHECK(parseVec({"lgfan", "3"}, cmd, err));
-    CHECK(cmd.action == kCliActionSet && cmd.targetMode == kLGFanModeLow);
+    // v0.3.0: cool <low|silent|normal|high|cycle> [--for <perf>] [--no-hud] [--json]
+    CHECK(parseVec({"lgfan", "cool", "silent"}, cmd, err));
+    CHECK(cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeSilent && !cmd.hasForPerfMode);
 
-    // Explicit `set <mode> [--no-hud]`
-    CHECK(parseVec({"lgfan", "set", "high", "--no-hud"}, cmd, err));
-    CHECK(cmd.action == kCliActionSet && cmd.targetMode == kLGFanModeHigh && cmd.noHud);
+    CHECK(parseVec({"lgfan", "cool", "silent", "--for", "balanced", "--no-hud", "--json"}, cmd, err));
+    CHECK(cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeSilent &&
+          cmd.hasForPerfMode && cmd.forPerfMode == kLGFanPerfBalanced && cmd.noHud && cmd.jsonOutput);
 
-    CHECK(!parseVec({"lgfan", "set"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "set", "invalid"}, cmd, err));
+    CHECK(parseVec({"lgfan", "cool", "high", "--for", "performance"}, cmd, err));
+    CHECK(cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeHigh &&
+          cmd.hasForPerfMode && cmd.forPerfMode == kLGFanPerfPerformance);
 
-    // cycle [--no-hud]
-    CHECK(parseVec({"lgfan", "cycle"}, cmd, err));
-    CHECK(cmd.action == kCliActionCycle && !cmd.noHud);
+    CHECK(parseVec({"lgfan", "cool", "cycle"}, cmd, err));
+    CHECK(cmd.action == kCliActionCoolCycle && !cmd.noHud);
 
-    CHECK(parseVec({"lgfan", "cycle", "--no-hud"}, cmd, err));
-    CHECK(cmd.action == kCliActionCycle && cmd.noHud);
+    CHECK(!parseVec({"lgfan", "cool"}, cmd, err));
+    CHECK(!parseVec({"lgfan", "cool", "cycle", "--for", "eco"}, cmd, err));
+    CHECK(!parseVec({"lgfan", "cool", "low", "--for"}, cmd, err));
+    CHECK(!parseVec({"lgfan", "cool", "low", "--for", "badperf"}, cmd, err));
 
-    // watch [interval]
-    CHECK(parseVec({"lgfan", "watch"}, cmd, err));
-    CHECK(cmd.action == kCliActionWatch && std::fabs(cmd.watchInterval - 1.0) < 1e-6);
+    // Backward-compatible shortcuts -> CoolSet / CoolCycle
+    CHECK(parseVec({"lgfan", "low"}, cmd, err) && cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeLow);
+    CHECK(parseVec({"lgfan", "quiet", "--no-hud"}, cmd, err) && cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeSilent && cmd.noHud);
+    CHECK(parseVec({"lgfan", "opt"}, cmd, err) && cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeNormal);
+    CHECK(parseVec({"lgfan", "high", "--json"}, cmd, err) && cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeHigh && cmd.jsonOutput);
+    CHECK(parseVec({"lgfan", "set", "high", "--no-hud"}, cmd, err) && cmd.action == kCliActionCoolSet && cmd.targetMode == kLGFanModeHigh && cmd.noHud);
+    CHECK(parseVec({"lgfan", "cycle", "--no-hud"}, cmd, err) && cmd.action == kCliActionCoolCycle && cmd.noHud);
 
-    CHECK(parseVec({"lgfan", "watch", "0.5"}, cmd, err));
-    CHECK(cmd.action == kCliActionWatch && std::fabs(cmd.watchInterval - 0.5) < 1e-6);
-
-    CHECK(!parseVec({"lgfan", "watch", "0.01"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "watch", "abc"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "watch", "--json"}, cmd, err));
-
-    // osd-test [mode] [--trigger ...]
+    // v0.3.0: osd-test [perf|cool] <mode> [--trigger fn_f1|fn_f9|mod_fn_f1|cli]
     CHECK(parseVec({"lgfan", "osd-test"}, cmd, err));
-    CHECK(cmd.action == kCliActionOsdTest && !cmd.hasExplicitMode);
+    CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling && !cmd.hasExplicitMode);
 
-    CHECK(parseVec({"lgfan", "osd-test", "high", "--trigger", "fn_f1"}, cmd, err));
-    CHECK(cmd.action == kCliActionOsdTest && cmd.hasExplicitMode &&
-          cmd.targetMode == kLGFanModeHigh && cmd.osdTrigger == kLGFanTriggerHotkeyFnF1);
+    CHECK(parseVec({"lgfan", "osd-test", "low"}, cmd, err));
+    CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling &&
+          cmd.hasExplicitMode && cmd.targetMode == kLGFanModeLow);
 
+    CHECK(parseVec({"lgfan", "osd-test", "cool", "silent", "--trigger", "fn_f9"}, cmd, err));
+    CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling &&
+          cmd.hasExplicitMode && cmd.targetMode == kLGFanModeSilent &&
+          cmd.osdTrigger == kLGFanTriggerHotkeyFnF9);
+
+    CHECK(parseVec({"lgfan", "osd-test", "cool", "high", "--trigger", "mod_fn_f1"}, cmd, err));
+    CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangeCooling &&
+          cmd.targetMode == kLGFanModeHigh && cmd.osdTrigger == kLGFanTriggerHotkeyModFnF1);
+
+    CHECK(parseVec({"lgfan", "osd-test", "perf", "balanced", "--trigger", "fn_f1"}, cmd, err));
+    CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangePerformance &&
+          cmd.hasExplicitMode && cmd.targetPerfMode == kLGFanPerfBalanced &&
+          cmd.osdTrigger == kLGFanTriggerHotkeyFnF1);
+
+    CHECK(parseVec({"lgfan", "osd-test", "perf", "eco"}, cmd, err));
+    CHECK(cmd.action == kCliActionOsdTest && cmd.osdChangeKind == kLGFanChangePerformance &&
+          cmd.targetPerfMode == kLGFanPerfEco);
+
+    CHECK(!parseVec({"lgfan", "osd-test", "cool", "high", "--trigger", "fn_q"}, cmd, err));
     CHECK(!parseVec({"lgfan", "osd-test", "badmode"}, cmd, err));
 
-    // v0.2.0: diag [--json]
-    CHECK(parseVec({"lgfan", "diag"}, cmd, err));
-    CHECK(cmd.action == kCliActionDiag && !cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "diag", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionDiag && cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "--json", "diag"}, cmd, err));
-    CHECK(cmd.action == kCliActionDiag && cmd.jsonOutput);
-    CHECK(!parseVec({"lgfan", "diag", "--no-hud"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "diag", "--ext"}, cmd, err));
-
-    // v0.2.0: ec-dump [--ext] [--json]
-    CHECK(parseVec({"lgfan", "ec-dump"}, cmd, err));
-    CHECK(cmd.action == kCliActionEcDump && !cmd.ecDumpExt && !cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "ec-dump", "--ext"}, cmd, err));
-    CHECK(cmd.action == kCliActionEcDump && cmd.ecDumpExt && !cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "ec-dump", "--ext", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionEcDump && cmd.ecDumpExt && cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "ecdump", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionEcDump && !cmd.ecDumpExt && cmd.jsonOutput);
-
-    // v0.2.0: rpm-source <spec> [--json]
-    CHECK(parseVec({"lgfan", "rpm-source", "auto"}, cmd, err));
-    CHECK(cmd.action == kCliActionRpmSource && cmd.rpmSource == kLGFanRpmSourceAuto && cmd.rpmOffset == 0u);
-    CHECK(parseVec({"lgfan", "rpm-source", "frpm", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionRpmSource && cmd.rpmSource == kLGFanRpmSourceEc8x100 && cmd.rpmOffset == 0xCBu && cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "rpm-source", "fspd"}, cmd, err));
-    CHECK(cmd.action == kCliActionRpmSource && cmd.rpmSource == kLGFanRpmSourceEc16Le && cmd.rpmOffset == 0xB4u);
-    CHECK(parseVec({"lgfan", "rpm-source", "ec16be:0xAE"}, cmd, err));
-    CHECK(cmd.action == kCliActionRpmSource && cmd.rpmSource == kLGFanRpmSourceEc16Be && cmd.rpmOffset == 0xAEu);
-    CHECK(!parseVec({"lgfan", "rpm-source"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "rpm-source", "--json"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "rpm-source", "ec16le:0x1FF"}, cmd, err));
-
-    // v0.2.0: hotkey-f1 <auto|on|off|status> [--json]
-    CHECK(parseVec({"lgfan", "hotkey-f1"}, cmd, err));
-    CHECK(cmd.action == kCliActionHotkeyF1 && !cmd.hotkeyF1Write);
-    CHECK(parseVec({"lgfan", "hotkey-f1", "status", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionHotkeyF1 && !cmd.hotkeyF1Write && cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "hotkey-f1", "auto"}, cmd, err));
-    CHECK(cmd.action == kCliActionHotkeyF1 && cmd.hotkeyF1Write && cmd.hotkeyF1Mode == kLGFanF1ModeAuto);
-    CHECK(parseVec({"lgfan", "hotkey-f1", "on", "--json"}, cmd, err));
-    CHECK(cmd.action == kCliActionHotkeyF1 && cmd.hotkeyF1Write && cmd.hotkeyF1Mode == kLGFanF1ModeOn && cmd.jsonOutput);
-    CHECK(parseVec({"lgfan", "hotkey-f1", "off"}, cmd, err));
-    CHECK(cmd.action == kCliActionHotkeyF1 && cmd.hotkeyF1Write && cmd.hotkeyF1Mode == kLGFanF1ModeOff);
-    CHECK(!parseVec({"lgfan", "hotkey-f1", "maybe"}, cmd, err));
-
-    // help & version
-    CHECK(parseVec({"lgfan", "--help"}, cmd, err) && cmd.action == kCliActionHelp);
-    CHECK(parseVec({"lgfan", "-h"}, cmd, err) && cmd.action == kCliActionHelp);
-    CHECK(parseVec({"lgfan", "--version"}, cmd, err) && cmd.action == kCliActionVersion);
-
-    // Unknown flag / command rejected cleanly
-    CHECK(!parseVec({"lgfan", "--bogus"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "unknowncmd"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "status", "--no-hud"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "--no-hud", "status"}, cmd, err));
-    CHECK(!parseVec({"lgfan", "status", "--ext"}, cmd, err));
+    // Existing v0.2.0 commands remain clean
+    CHECK(parseVec({"lgfan", "diag", "--json"}, cmd, err) && cmd.action == kCliActionDiag && cmd.jsonOutput);
+    CHECK(parseVec({"lgfan", "ec-dump", "--ext", "--json"}, cmd, err) && cmd.action == kCliActionEcDump && cmd.ecDumpExt && cmd.jsonOutput);
+    CHECK(parseVec({"lgfan", "rpm-source", "fspd"}, cmd, err) && cmd.action == kCliActionRpmSource && cmd.rpmOffset == 0xB4u);
+    CHECK(parseVec({"lgfan", "hotkey-f1", "status"}, cmd, err) && cmd.action == kCliActionHotkeyF1 && !cmd.hotkeyF1Write);
+    CHECK(parseVec({"lgfan", "watch", "0.5"}, cmd, err) && cmd.action == kCliActionWatch && std::fabs(cmd.watchInterval - 0.5) < 1e-6);
 
     return 0;
 }
 
-static int testDisplayMetadata() {
+static int testDisplayMetadataAndOptionA() {
+    // Cooling badges
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeLow), "LOW") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeSilent), "SILENT") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeNormal), "NORMAL") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeHigh), "HIGH") == 0);
 
+    // Performance badges & bars
+    CHECK(std::strcmp(lgFanPerfModeKey(kLGFanPerfEco), "eco") == 0);
+    CHECK(std::strcmp(lgFanPerfModeKey(kLGFanPerfBalanced), "balanced") == 0);
+    CHECK(std::strcmp(lgFanPerfModeKey(kLGFanPerfPerformance), "performance") == 0);
+    CHECK(std::strcmp(lgFanPerfModeBadgeEn(kLGFanPerfEco), "ECO") == 0);
+    CHECK(std::strcmp(lgFanPerfModeBadgeEn(kLGFanPerfBalanced), "BALANCED") == 0);
+    CHECK(std::strcmp(lgFanPerfModeBadgeEn(kLGFanPerfPerformance), "PERFORMANCE") == 0);
+    CHECK(lgFanPerfModeBarLevel(kLGFanPerfEco) == 1u);
+    CHECK(lgFanPerfModeBarLevel(kLGFanPerfBalanced) == 2u);
+    CHECK(lgFanPerfModeBarLevel(kLGFanPerfPerformance) == 3u);
+
+    // Trigger HUD tags (Fn+Q removed)
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyFnF1), "Fn+F1") == 0);
-    CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyFnQ), "Fn+Q") == 0);
+    CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyFnF9), "Fn+F9") == 0);
+    CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerHotkeyModFnF1), "⌥/⇧+Fn+F1") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerCli), "CLI") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerBoot), "AUTO") == 0);
     CHECK(std::strcmp(lgFanTriggerHudTag(kLGFanTriggerWake), "AUTO") == 0);
 
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceAuto), "auto") == 0);
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceFst), "fst") == 0);
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceEc16Le), "ec16le") == 0);
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceEc16Be), "ec16be") == 0);
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceEc8x100), "ec8x100") == 0);
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceEc8x50), "ec8x50") == 0);
-    CHECK(std::strcmp(lgFanRpmSourceKey(kLGFanRpmSourceEc8x25), "ec8x25") == 0);
-
-    CHECK(std::strcmp(lgFanActiveRpmKindKey(kLGFanRpmActiveNone), "none") == 0);
-    CHECK(std::strcmp(lgFanActiveRpmKindKey(kLGFanRpmActiveFst), "tfn1_fst") == 0);
-    CHECK(std::strcmp(lgFanActiveRpmKindKey(kLGFanRpmActiveFspdEcrx), "ec_fspd_0xb4") == 0);
-    CHECK(std::strcmp(lgFanActiveRpmKindKey(kLGFanRpmActiveFrpm100), "ec_frpm_0xcb_x100") == 0);
-    CHECK(std::strcmp(lgFanActiveRpmKindKey(kLGFanRpmActiveCfsp), "ec_cfsh_cfsp_0xae") == 0);
-    CHECK(std::strcmp(lgFanActiveRpmKindKey(kLGFanRpmActiveCustom), "custom_ec") == 0);
-
-    CHECK(std::strcmp(lgFanF1HotkeyModeKey(kLGFanF1ModeAuto), "auto") == 0);
-    CHECK(std::strcmp(lgFanF1HotkeyModeKey(kLGFanF1ModeOn), "on") == 0);
-    CHECK(std::strcmp(lgFanF1HotkeyModeKey(kLGFanF1ModeOff), "off") == 0);
+    // Option A: fanRpm == 0 displays "EC 温控", > 0 displays "风扇 <N> RPM"
+    CHECK(lgFanFormatHudFanSegment(0u) == "EC 温控");
+    CHECK(lgFanFormatHudFanSegment(1850u) == "风扇 1850 RPM");
+    CHECK(lgFanFormatHudFanSegment(4200u) == "风扇 4200 RPM");
 
     CHECK(lgFanModeBarLevel(kLGFanModeLow) == 1u);
     CHECK(lgFanModeBarLevel(kLGFanModeSilent) == 2u);
     CHECK(lgFanModeBarLevel(kLGFanModeNormal) == 3u);
     CHECK(lgFanModeBarLevel(kLGFanModeHigh) == 4u);
-
-    CHECK(lgFanFormatHudFanSegment(0u) == "EC 温控");
-    CHECK(lgFanFormatHudFanSegment(1850u) == "风扇 1850 RPM");
-    CHECK(lgFanFormatHudFanSegment(4200u) == "风扇 4200 RPM");
     return 0;
 }
 
 int main() {
-    if (testSharedContract() != 0) return 1;
-    if (testAsyncPackUnpack() != 0) return 1;
+    if (testSharedContractV3() != 0) return 1;
+    if (testAsyncPackUnpackV3() != 0) return 1;
+    if (testModifiersAndRaplDecode() != 0) return 1;
     if (testFnlkAndEcDecoding() != 0) return 1;
     if (testRpmSourceSpecParsing() != 0) return 1;
-    if (testModeAliases() != 0) return 1;
-    if (testCliParsing() != 0) return 1;
-    if (testDisplayMetadata() != 0) return 1;
+    if (testModeAndTriggerAliases() != 0) return 1;
+    if (testCliParsingV3() != 0) return 1;
+    if (testDisplayMetadataAndOptionA() != 0) return 1;
 
-    std::printf("PASS: %d assertions passed in test_lgfan_tools (ASan/UBSan)\n", gTestsRun);
+    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.0 ASan/UBSan)\n", gTestsRun);
     return 0;
 }

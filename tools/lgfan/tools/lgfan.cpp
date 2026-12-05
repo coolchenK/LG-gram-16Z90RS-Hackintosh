@@ -74,6 +74,15 @@ struct AnsiPalette {
             default:               return yellow;
         }
     }
+
+    const char *perfColor(uint32_t perfMode) const {
+        switch (perfMode) {
+            case kLGFanPerfEco:         return green;
+            case kLGFanPerfBalanced:    return cyan;
+            case kLGFanPerfPerformance: return red;
+            default:                    return yellow;
+        }
+    }
 };
 
 class LGFanClient {
@@ -145,16 +154,37 @@ public:
         return kr;
     }
 
-    kern_return_t setMode(uint32_t mode, bool notifyHud, LGGramFanStatus &status) const {
+    kern_return_t setMode(uint32_t coolMode, bool notifyHud, uint32_t trigger, LGGramFanStatus &status) const {
         std::memset(&status, 0, sizeof(status));
-        uint64_t inScalars[2] = {
-            static_cast<uint64_t>(mode),
-            notifyHud ? 1ULL : 0ULL
+        uint64_t inScalars[3] = {
+            static_cast<uint64_t>(coolMode),
+            notifyHud ? 1ULL : 0ULL,
+            static_cast<uint64_t>(trigger)
         };
         size_t outSize = sizeof(status);
         kern_return_t kr = IOConnectCallMethod(
             conn_,
             kLGFanCmdSetMode,
+            inScalars, 3,
+            nullptr, 0,
+            nullptr, nullptr,
+            &status, &outSize);
+        if (kr == KERN_SUCCESS && outSize != sizeof(LGGramFanStatus)) {
+            return kIOReturnMessageTooLarge;
+        }
+        return kr;
+    }
+
+    kern_return_t cycleMode(bool notifyHud, uint32_t trigger, LGGramFanStatus &status) const {
+        std::memset(&status, 0, sizeof(status));
+        uint64_t inScalars[2] = {
+            notifyHud ? 1ULL : 0ULL,
+            static_cast<uint64_t>(trigger)
+        };
+        size_t outSize = sizeof(status);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdCycleMode,
             inScalars, 2,
             nullptr, 0,
             nullptr, nullptr,
@@ -165,16 +195,64 @@ public:
         return kr;
     }
 
-    kern_return_t cycleMode(bool notifyHud, LGGramFanStatus &status) const {
+    kern_return_t setPerfMode(uint32_t perfMode, bool notifyHud, uint32_t trigger, LGGramFanStatus &status) const {
         std::memset(&status, 0, sizeof(status));
-        uint64_t inScalars[1] = {
+        uint64_t inScalars[3] = {
+            static_cast<uint64_t>(perfMode),
+            notifyHud ? 1ULL : 0ULL,
+            static_cast<uint64_t>(trigger)
+        };
+        size_t outSize = sizeof(status);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdSetPerfMode,
+            inScalars, 3,
+            nullptr, 0,
+            nullptr, nullptr,
+            &status, &outSize);
+        if (kr == KERN_SUCCESS && outSize != sizeof(LGGramFanStatus)) {
+            return kIOReturnMessageTooLarge;
+        }
+        return kr;
+    }
+
+    kern_return_t cyclePerfMode(bool notifyHud, uint32_t trigger, LGGramFanStatus &status) const {
+        std::memset(&status, 0, sizeof(status));
+        uint64_t inScalars[2] = {
+            notifyHud ? 1ULL : 0ULL,
+            static_cast<uint64_t>(trigger)
+        };
+        size_t outSize = sizeof(status);
+        kern_return_t kr = IOConnectCallMethod(
+            conn_,
+            kLGFanCmdCyclePerfMode,
+            inScalars, 2,
+            nullptr, 0,
+            nullptr, nullptr,
+            &status, &outSize);
+        if (kr == KERN_SUCCESS && outSize != sizeof(LGGramFanStatus)) {
+            return kIOReturnMessageTooLarge;
+        }
+        return kr;
+    }
+
+    kern_return_t setPerfCoolingMap(uint32_t perfMode,
+                                    uint32_t coolMode,
+                                    bool applyIfCurrent,
+                                    bool notifyHud,
+                                    LGGramFanStatus &status) const {
+        std::memset(&status, 0, sizeof(status));
+        uint64_t inScalars[4] = {
+            static_cast<uint64_t>(perfMode),
+            static_cast<uint64_t>(coolMode),
+            applyIfCurrent ? 1ULL : 0ULL,
             notifyHud ? 1ULL : 0ULL
         };
         size_t outSize = sizeof(status);
         kern_return_t kr = IOConnectCallMethod(
             conn_,
-            kLGFanCmdCycleMode,
-            inScalars, 1,
+            kLGFanCmdSetPerfCoolingMap,
+            inScalars, 4,
             nullptr, 0,
             nullptr, nullptr,
             &status, &outSize);
@@ -247,6 +325,42 @@ private:
     io_connect_t conn_ = IO_OBJECT_NULL;
 };
 
+void postReloadPrefsNotification() {
+    CFStringRef notif = CFStringCreateWithCString(
+        kCFAllocatorDefault, kLGFanReloadPrefsNotificationName, kCFStringEncodingUTF8);
+    if (!notif) {
+        return;
+    }
+    CFNotificationCenterPostNotificationWithOptions(
+        CFNotificationCenterGetDistributedCenter(),
+        notif,
+        nullptr,
+        nullptr,
+        kCFNotificationDeliverImmediately | kCFNotificationPostToAllSessions);
+    CFRelease(notif);
+}
+
+bool persistCoolingPrefAndNotify(uint32_t perfMode, uint32_t coolMode) {
+    const char *keyCStr = lgFanPrefKeyForPerfMode(perfMode);
+    if (!keyCStr || !lgFanIsValidMode(coolMode)) {
+        return false;
+    }
+    CFStringRef domain = CFStringCreateWithCString(kCFAllocatorDefault, kLGFanHudPrefsDomain, kCFStringEncodingUTF8);
+    CFStringRef key    = CFStringCreateWithCString(kCFAllocatorDefault, keyCStr, kCFStringEncodingUTF8);
+    int32_t modeInt    = static_cast<int32_t>(coolMode);
+    CFNumberRef num    = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &modeInt);
+    Boolean synced     = false;
+    if (domain && key && num) {
+        CFPreferencesSetAppValue(key, num, domain);
+        synced = CFPreferencesAppSynchronize(domain);
+        postReloadPrefsNotification();
+    }
+    if (num) CFRelease(num);
+    if (key) CFRelease(key);
+    if (domain) CFRelease(domain);
+    return synced != false;
+}
+
 void printDriverNotLoadedError(LGFanClient::OpenResult res, kern_return_t kr, bool jsonOutput) {
     if (jsonOutput) {
         std::printf(
@@ -274,7 +388,8 @@ void printDriverNotLoadedError(LGFanClient::OpenResult res, kern_return_t kr, bo
             "       kmutil showloaded | grep LGGramFan\n"
             "       ioreg -rc %s\n\n"
             "提示: 如需在不加载驱动时预览桌面 OSD 弹窗，可运行:\n"
-            "  lgfan osd-test [low|silent|normal|high]\n",
+            "  lgfan osd-test perf balanced\n"
+            "  lgfan osd-test cool silent\n",
             LGGRAM_FAN_SERVICE_NAME,
             LGGRAM_FAN_SERVICE_NAME,
             LGGRAM_FAN_SERVICE_NAME);
@@ -320,6 +435,19 @@ std::string formatOffsetHex(uint32_t offset) {
     return buf;
 }
 
+std::string formatWatts(uint32_t milliwatts) {
+    if (milliwatts == 0u) {
+        return "N/A";
+    }
+    char buf[32];
+    if (milliwatts % 1000u == 0u) {
+        std::snprintf(buf, sizeof(buf), "%uW", milliwatts / 1000u);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.1fW", static_cast<double>(milliwatts) / 1000.0);
+    }
+    return buf;
+}
+
 void printJsonTempField(const char *name, int32_t tempC, bool trailingComma) {
     if (tempC < 0) {
         std::printf("  \"%s\": null%s\n", name, trailingComma ? "," : "");
@@ -337,10 +465,25 @@ void printStatusJson(const LGGramFanStatus &st) {
     const bool vsmc   = (st.flags & kLGFanFlagVsmcRegistered) != 0;
     const bool ac     = (st.flags & kLGFanFlagAcPresent) != 0;
     const bool lowApp = (st.flags & kLGFanFlagLowApplied) != 0;
+    const bool msrWr  = (st.flags & kLGFanFlagRaplMsrWritable) != 0;
+    const bool mmioWr = (st.flags & kLGFanFlagRaplMmioWritable) != 0;
+
+    const uint32_t coolEco  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfEco);
+    const uint32_t coolBal  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfBalanced);
+    const uint32_t coolPerf = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfPerformance);
+    const uint32_t pl2W     = lgGramUnpackPl2Watts(st.coolingMapPacked);
+    const double   pl1W     = static_cast<double>(st.pl1Milliwatts) / 1000.0;
 
     std::printf("{\n");
     std::printf("  \"ok\": true,\n");
     std::printf("  \"apiVersion\": %u,\n", st.version);
+    std::printf("  \"perfMode\": %u,\n", st.perfMode);
+    std::printf("  \"perfModeKey\": \"%s\",\n", lgFanPerfModeKey(st.perfMode));
+    std::printf("  \"lastChangeKind\": %u,\n", st.lastChangeKind);
+    std::printf("  \"lastChangeKindKey\": \"%s\",\n", lgFanChangeKindKey(st.lastChangeKind));
+    std::printf("  \"pl1Milliwatts\": %u,\n", st.pl1Milliwatts);
+    std::printf("  \"pl1Watts\": %.2f,\n", pl1W);
+    std::printf("  \"pl2Watts\": %u,\n", pl2W);
     std::printf("  \"desiredMode\": %u,\n", st.desiredMode);
     std::printf("  \"desiredModeKey\": \"%s\",\n", lgFanModeKey(st.desiredMode));
     std::printf("  \"actualMode\": %u,\n", st.actualMode);
@@ -348,6 +491,12 @@ void printStatusJson(const LGGramFanStatus &st) {
     std::printf("  \"synced\": %s,\n", synced ? "true" : "false");
     std::printf("  \"dfanRaw\": %u,\n", st.dfanRaw);
     std::printf("  \"dfanHex\": \"0x%02X\",\n", st.dfanRaw & 0xFFu);
+    std::printf("  \"coolingMapPacked\": %u,\n", st.coolingMapPacked);
+    std::printf("  \"coolingMap\": {\n");
+    std::printf("    \"eco\": \"%s\",\n", lgFanModeKey(coolEco));
+    std::printf("    \"balanced\": \"%s\",\n", lgFanModeKey(coolBal));
+    std::printf("    \"performance\": \"%s\"\n", lgFanModeKey(coolPerf));
+    std::printf("  },\n");
     std::printf("  \"fanRpm\": %u,\n", st.fanRpm);
     std::printf("  \"fanTier\": %u,\n", st.fanTier);
     printJsonTempField("cpuPkgTempC", st.cpuPkgTempC, true);
@@ -370,14 +519,17 @@ void printStatusJson(const LGGramFanStatus &st) {
     std::printf("    \"orepEnabled\": %s,\n", orep ? "true" : "false");
     std::printf("    \"vsmcRegistered\": %s,\n", vsmc ? "true" : "false");
     std::printf("    \"acPresent\": %s,\n", ac ? "true" : "false");
-    std::printf("    \"lowApplied\": %s\n", lowApp ? "true" : "false");
+    std::printf("    \"lowApplied\": %s,\n", lowApp ? "true" : "false");
+    std::printf("    \"raplMsrWritable\": %s,\n", msrWr ? "true" : "false");
+    std::printf("    \"raplMmioWritable\": %s\n", mmioWr ? "true" : "false");
     std::printf("  }\n");
     std::printf("}\n");
 }
 
 void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nullptr) {
     const AnsiPalette c = AnsiPalette::detect();
-    const uint32_t displayMode = lgFanIsValidMode(st.actualMode) ? st.actualMode : st.desiredMode;
+    const uint32_t displayCool = lgFanIsValidMode(st.actualMode) ? st.actualMode : st.desiredMode;
+    const uint32_t displayPerf = lgFanIsValidPerfMode(st.perfMode) ? st.perfMode : kLGFanPerfBalanced;
     const bool synced = (st.desiredMode == st.actualMode);
 
     const bool tfn1   = (st.flags & kLGFanFlagTfn1Ready) != 0;
@@ -387,24 +539,44 @@ void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nul
     const bool vsmc   = (st.flags & kLGFanFlagVsmcRegistered) != 0;
     const bool ac     = (st.flags & kLGFanFlagAcPresent) != 0;
     const bool lowApp = (st.flags & kLGFanFlagLowApplied) != 0;
+    const bool msrWr  = (st.flags & kLGFanFlagRaplMsrWritable) != 0;
+    const bool mmioWr = (st.flags & kLGFanFlagRaplMmioWritable) != 0;
+
+    const uint32_t coolEco  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfEco);
+    const uint32_t coolBal  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfBalanced);
+    const uint32_t coolPerf = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfPerformance);
+    const uint32_t pl2W     = lgGramUnpackPl2Watts(st.coolingMapPacked);
+    const std::string pl1Str = formatWatts(st.pl1Milliwatts);
 
     if (headerBanner && headerBanner[0] != '\0') {
         std::printf("%s%s%s\n", c.bold, headerBanner, c.reset);
     } else {
-        std::printf("%sLG gram 冷却模式与风扇状态%s %s(LGGramFan v%s, API v%u)%s\n",
+        std::printf("%sLG gram 双维度性能与冷却状态%s %s(LGGramFan v%s, API v%u)%s\n",
                     c.bold, c.reset, c.dim, LGGRAM_FAN_VERSION_STR, st.version, c.reset);
     }
-    std::printf("%s──────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
+    std::printf("%s──────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
 
     if (st.version != LGGRAM_FAN_API_VERSION) {
         std::printf("%s[警告] 驱动 API 版本 (%u) 与 CLI (%u) 不一致%s\n",
                     c.yellow, st.version, LGGRAM_FAN_API_VERSION, c.reset);
     }
 
-    // Mode line
+    // Performance mode + RAPL PL1/PL2 line
+    std::printf("性能模式     : %s%s%s%s  ",
+                c.bold, c.perfColor(displayPerf), lgFanPerfModeDisplayZhEn(displayPerf), c.reset);
+    if (st.pl1Milliwatts > 0u || pl2W > 0u) {
+        std::printf("%s[RAPL PL1=%s / PL2=%uW]%s  ", c.dim, pl1Str.c_str(), pl2W, c.reset);
+    } else {
+        std::printf("%s[RAPL N/A]%s  ", c.dim, c.reset);
+    }
+    std::printf("MSR %s%s%s / MMIO %s%s%s\n",
+                msrWr ? c.green : c.yellow, msrWr ? "✓" : "只读", c.reset,
+                mmioWr ? c.green : c.yellow, mmioWr ? "✓" : "只读", c.reset);
+
+    // Current Cooling mode line
     std::printf("当前冷却模式 : %s%s%s%s  %s[DFAN=0x%02X]%s  ",
-                c.bold, c.modeColor(displayMode),
-                lgFanModeDisplayZhEn(displayMode), c.reset,
+                c.bold, c.modeColor(displayCool),
+                lgFanModeDisplayZhEn(displayCool), c.reset,
                 c.dim, st.dfanRaw & 0xFFu, c.reset);
     if (synced) {
         std::printf("%s✓ 已同步%s\n", c.green, c.reset);
@@ -416,15 +588,23 @@ void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nul
                     c.reset);
     }
 
-    // Fan speed line
+    // Per-Performance Cooling Map
+    std::printf("冷却记忆映射 : %s节能 → %s%s  |  %s标准 → %s%s  |  %s高性能 → %s%s\n",
+                (displayPerf == kLGFanPerfEco) ? c.bold : c.dim,
+                lgFanModeShortZh(coolEco), c.reset,
+                (displayPerf == kLGFanPerfBalanced) ? c.bold : c.dim,
+                lgFanModeShortZh(coolBal), c.reset,
+                (displayPerf == kLGFanPerfPerformance) ? c.bold : c.dim,
+                lgFanModeShortZh(coolPerf), c.reset);
+
+    // Fan speed line (Option A: EC 温控 when fanRpm == 0)
     if (st.fanRpm > 0u) {
         std::printf("风扇转速     : %s%u RPM%s  %s(档位 %u/4)%s\n",
                     c.bold, st.fanRpm, c.reset,
                     c.dim, st.fanTier, c.reset);
     } else {
         std::printf("风扇转速     : %sEC 温控%s  %s(固件无转速计读数)%s\n",
-                    c.bold, c.reset,
-                    c.dim, c.reset);
+                    c.bold, c.reset, c.dim, c.reset);
     }
 
     // Temperatures
@@ -439,7 +619,7 @@ void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nul
                 c.bold, tmp2Str.c_str(), c.reset,
                 c.bold, gtmpStr.c_str(), c.reset);
 
-    std::printf("%s──────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
+    std::printf("%s──────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
 
     // Driver status
     std::printf("驱动状态     : VirtualSMC %s%s%s  |  OREP (Fn+F1) %s%s%s\n",
@@ -456,20 +636,62 @@ void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nul
     std::printf("               最近 ACPI 事件 Notify=0x%02X  _WED=0x%04X  |  来源 %s (#%u)\n",
                 st.lastNotifyCode, st.lastEventCode,
                 lgFanTriggerDisplayZhEn(st.triggerSource), st.changeSeq);
+    std::printf("快捷键说明   : %sFn+F1 性能%s  |  %sFn+F9 或 ⌥/⇧+Fn+F1 冷却%s\n",
+                c.cyan, c.reset, c.green, c.reset);
 }
 
-void printModeChangedCompact(const LGGramFanStatus &st, bool isCycle) {
+void printPerfChangedCompact(const LGGramFanStatus &st, bool isCycle) {
     const AnsiPalette c = AnsiPalette::detect();
-    const uint32_t displayMode = lgFanIsValidMode(st.actualMode) ? st.actualMode : st.desiredMode;
+    const uint32_t perf = lgFanIsValidPerfMode(st.perfMode) ? st.perfMode : kLGFanPerfBalanced;
+    const uint32_t cool = lgFanIsValidMode(st.actualMode) ? st.actualMode : st.desiredMode;
+    const uint32_t pl2W = lgGramUnpackPl2Watts(st.coolingMapPacked);
+    const std::string pl1Str = formatWatts(st.pl1Milliwatts);
+    const std::string fanSeg = lgFanFormatHudFanSegment(st.fanRpm);
+
+    std::printf("%s%s✓ 性能模式已%s: %s%s  %s[PL1=%s / PL2=%uW]%s\n",
+                c.bold, c.perfColor(perf),
+                isCycle ? "循环切换至" : "切换至",
+                lgFanPerfModeDisplayZhEn(perf),
+                c.reset,
+                c.dim, pl1Str.c_str(), pl2W, c.reset);
+    std::printf("  自动恢复冷却: %s%s%s [DFAN=0x%02X]  |  %s  |  CPU: %s  |  机身(TMP1): %s\n",
+                c.modeColor(cool), lgFanModeDisplayZhEn(cool), c.reset,
+                st.dfanRaw & 0xFFu,
+                fanSeg.c_str(),
+                formatTemp(st.cpuPkgTempC).c_str(),
+                formatTemp(st.ecTmp1C).c_str());
+}
+
+void printCoolingChangedCompact(const LGGramFanStatus &st, bool isCycle, bool isExplicitFor, uint32_t forPerf) {
+    const AnsiPalette c = AnsiPalette::detect();
+    const uint32_t displayCool = lgFanIsValidMode(st.actualMode) ? st.actualMode : st.desiredMode;
+    const uint32_t activePerf  = lgFanIsValidPerfMode(st.perfMode) ? st.perfMode : kLGFanPerfBalanced;
+    const uint32_t targetPerf  = isExplicitFor ? forPerf : activePerf;
+    const uint32_t mappedCool  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, targetPerf);
     const bool synced = (st.desiredMode == st.actualMode);
 
-    std::printf("%s%s✓ 冷却模式已%s: %s%s  %s[DFAN=0x%02X]%s%s\n",
-                c.bold, c.modeColor(displayMode),
-                isCycle ? "循环切换至" : "切换至",
-                lgFanModeDisplayZhEn(displayMode),
-                c.reset,
-                c.dim, st.dfanRaw & 0xFFu, c.reset,
-                synced ? "" : " (同步中)");
+    if (isExplicitFor) {
+        std::printf("%s%s✓ 已为「%s」绑定冷却档: %s%s%s\n",
+                    c.bold, c.modeColor(mappedCool),
+                    lgFanPerfModeShortZh(targetPerf),
+                    lgFanModeDisplayZhEn(mappedCool),
+                    c.reset,
+                    (targetPerf == activePerf) ? " (已立即应用并持久化)" : " (已持久化，切换至该性能档时生效)");
+        const uint32_t coolEco  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfEco);
+        const uint32_t coolBal  = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfBalanced);
+        const uint32_t coolPerf = lgGramUnpackCoolingForPerf(st.coolingMapPacked, kLGFanPerfPerformance);
+        std::printf("  冷却记忆映射: 节能 → %s  |  标准 → %s  |  高性能 → %s\n",
+                    lgFanModeShortZh(coolEco), lgFanModeShortZh(coolBal), lgFanModeShortZh(coolPerf));
+    } else {
+        std::printf("%s%s✓ 冷却模式已%s: %s%s  %s[DFAN=0x%02X]%s%s  (已为「%s」记住)\n",
+                    c.bold, c.modeColor(displayCool),
+                    isCycle ? "循环切换至" : "切换至",
+                    lgFanModeDisplayZhEn(displayCool),
+                    c.reset,
+                    c.dim, st.dfanRaw & 0xFFu, c.reset,
+                    synced ? "" : " (同步中)",
+                    lgFanPerfModeShortZh(activePerf));
+    }
 
     if (st.fanRpm > 0u) {
         std::printf("  风扇: %u RPM (档位 %u/4)  |  CPU 封装: %s  |  EC PCH VR (TMP1): %s  |  EC 主板 (TMP2): %s\n",
@@ -484,6 +706,21 @@ void printModeChangedCompact(const LGGramFanStatus &st, bool isCycle) {
                     formatTemp(st.ecTmp1C).c_str(),
                     formatTemp(st.ecTmp2C).c_str());
     }
+}
+
+void printRaplJsonEntry(const char *name, uint64_t raw, uint32_t shift, bool trailingComma) {
+    LGGramRaplDecoded dec = lgFanDecodeRaplReg(raw, shift);
+    std::printf("    \"%s\": {\"rawHex\": \"0x%016llX\", \"pl1Watts\": %.3f, \"pl1Enabled\": %s, \"pl1Clamped\": %s, \"pl2Watts\": %.3f, \"pl2Enabled\": %s, \"pl2Clamped\": %s, \"locked\": %s}%s\n",
+                name,
+                static_cast<unsigned long long>(raw),
+                dec.pl1Watts,
+                dec.pl1Enabled ? "true" : "false",
+                dec.pl1Clamped ? "true" : "false",
+                dec.pl2Watts,
+                dec.pl2Enabled ? "true" : "false",
+                dec.pl2Clamped ? "true" : "false",
+                dec.locked ? "true" : "false",
+                trailingComma ? "," : "");
 }
 
 void printDiagJson(const LGGramFanDiag &d) {
@@ -536,8 +773,41 @@ void printDiagJson(const LGGramFanDiag &d) {
     std::printf("    \"ecCETmod\": %u,\n", d.ecCETmod);
     std::printf("    \"ecE4Fnkn\": %u,\n", d.ecE4Fnkn);
     std::printf("    \"ecE7Fnst\": %u\n", d.ecE7Fnst);
+    std::printf("  },\n");
+    std::printf("  \"rapl\": {\n");
+    std::printf("    \"powerUnitShift\": %u,\n", d.raplPowerUnitShift);
+    std::printf("    \"raplFlags\": %u,\n", d.raplFlags);
+    std::printf("    \"flags\": {\n");
+    std::printf("      \"msrReadable\": %s,\n", (d.raplFlags & kLGFanRaplMsrReadable) ? "true" : "false");
+    std::printf("      \"msrLocked\": %s,\n", (d.raplFlags & kLGFanRaplMsrLocked) ? "true" : "false");
+    std::printf("      \"mmioReadable\": %s,\n", (d.raplFlags & kLGFanRaplMmioReadable) ? "true" : "false");
+    std::printf("      \"mmioLocked\": %s,\n", (d.raplFlags & kLGFanRaplMmioLocked) ? "true" : "false");
+    std::printf("      \"mcFound\": %s\n", (d.raplFlags & kLGFanRaplMcFound) ? "true" : "false");
+    std::printf("    },\n");
+    std::printf("    \"mchbarPhysLo\": %u,\n", d.mchbarPhysLo);
+    std::printf("    \"mchbarPhysLoHex\": \"0x%08X\",\n", d.mchbarPhysLo);
+    printRaplJsonEntry("msr610Boot", d.msr610Boot, d.raplPowerUnitShift, true);
+    printRaplJsonEntry("msr610Current", d.msr610Current, d.raplPowerUnitShift, true);
+    printRaplJsonEntry("mmio59A0Boot", d.mmio59A0Boot, d.raplPowerUnitShift, true);
+    printRaplJsonEntry("mmio59A0Current", d.mmio59A0Current, d.raplPowerUnitShift, false);
     std::printf("  }\n");
     std::printf("}\n");
+}
+
+void printRaplPrettyLine(const char *label, uint64_t raw, uint32_t shift, const AnsiPalette &c) {
+    LGGramRaplDecoded dec = lgFanDecodeRaplReg(raw, shift);
+    std::printf("  %-15s : 0x%016llX  |  PL1 %s%5.2fW%s (EN=%u CLMP=%u)  PL2 %s%5.2fW%s (EN=%u CLMP=%u)  LOCK=%s%u%s\n",
+                label,
+                static_cast<unsigned long long>(raw),
+                c.bold, dec.pl1Watts, c.reset,
+                dec.pl1Enabled ? 1u : 0u,
+                dec.pl1Clamped ? 1u : 0u,
+                c.bold, dec.pl2Watts, c.reset,
+                dec.pl2Enabled ? 1u : 0u,
+                dec.pl2Clamped ? 1u : 0u,
+                dec.locked ? c.red : c.green,
+                dec.locked ? 1u : 0u,
+                c.reset);
 }
 
 void printDiagPretty(const LGGramFanDiag &d) {
@@ -549,10 +819,11 @@ void printDiagPretty(const LGGramFanDiag &d) {
     const uint16_t fspdLe = lgFanDecodeU16Le(d.ecB4FspdLo, d.ecB5FspdHi);
     const uint16_t fspdBe = lgFanDecodeU16Be(d.ecB4FspdLo, d.ecB5FspdHi);
     const std::string offHex = formatOffsetHex(d.rpmCustomOffset);
+    const uint32_t safeShift = (d.raplPowerUnitShift <= 15u) ? d.raplPowerUnitShift : 3u;
 
-    std::printf("%sLG gram 驱动诊断与 EC 寄存器快照%s %s(LGGramFan v%s, API v%u)%s\n",
+    std::printf("%sLG gram 驱动诊断、RAPL 与 EC 寄存器快照%s %s(LGGramFan v%s, API v%u)%s\n",
                 c.bold, c.reset, c.dim, LGGRAM_FAN_VERSION_STR, d.version, c.reset);
-    std::printf("%s──────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
+    std::printf("%s────────────────────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
 
     if (d.version != LGGRAM_FAN_API_VERSION) {
         std::printf("%s[警告] 驱动 API 版本 (%u) 与 CLI (%u) 不一致%s\n",
@@ -578,7 +849,25 @@ void printDiagPretty(const LGGramFanDiag &d) {
                 c.bold, d.anyNotifyCount, c.reset,
                 c.bold, d.lastRawNotifyCode, c.reset);
 
-    std::printf("%s──────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
+    std::printf("%s────────────────────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
+    std::printf("%sIntel RAPL 功耗限制诊断 (MSR 0x610 & MCHBAR+0x59A0):%s\n", c.bold, c.reset);
+    std::printf("  PowerUnitShift  : %u (1/%u W)  |  MCHBAR Lo: 0x%08X  |  Flags: 0x%02X\n",
+                d.raplPowerUnitShift,
+                1u << safeShift,
+                d.mchbarPhysLo,
+                d.raplFlags);
+    std::printf("  RAPL 状态标志   : MCFound=%u  MSR_RD=%u  MSR_LOCK=%u  MMIO_RD=%u  MMIO_LOCK=%u\n",
+                (d.raplFlags & kLGFanRaplMcFound) ? 1u : 0u,
+                (d.raplFlags & kLGFanRaplMsrReadable) ? 1u : 0u,
+                (d.raplFlags & kLGFanRaplMsrLocked) ? 1u : 0u,
+                (d.raplFlags & kLGFanRaplMmioReadable) ? 1u : 0u,
+                (d.raplFlags & kLGFanRaplMmioLocked) ? 1u : 0u);
+    printRaplPrettyLine("MSR 0x610 Boot", d.msr610Boot, d.raplPowerUnitShift, c);
+    printRaplPrettyLine("MSR 0x610 Curr", d.msr610Current, d.raplPowerUnitShift, c);
+    printRaplPrettyLine("MMIO 59A0 Boot", d.mmio59A0Boot, d.raplPowerUnitShift, c);
+    printRaplPrettyLine("MMIO 59A0 Curr", d.mmio59A0Current, d.raplPowerUnitShift, c);
+
+    std::printf("%s────────────────────────────────────────────────────────────────────────────%s\n", c.dim, c.reset);
     std::printf("%sEC 关键寄存器快照 (Annotated EC Bytes):%s\n", c.bold, c.reset);
     std::printf("  0x73 (FNLK)      : FNLK=%s%u%s (%s)  raw=0x%02X\n",
                 fnlk ? c.cyan : c.dim, fnlk ? 1u : 0u, c.reset,
@@ -824,8 +1113,9 @@ void printRpmSourceUpdated(uint32_t cfgSource, uint32_t cfgOffset,
     if (hasDiag) {
         std::printf("  当前生效来源: %s\n", lgFanActiveRpmKindDisplayZhEn(diag.rpmSourceActive));
     }
-    std::printf("  实时风扇转速: %s%u RPM%s (档位 %u/4)  |  当前模式: %s [DFAN=0x%02X]\n",
-                c.bold, st.fanRpm, c.reset, st.fanTier,
+    const std::string fanSeg = lgFanFormatHudFanSegment(st.fanRpm);
+    std::printf("  实时风扇状态: %s%s%s (档位 %u/4)  |  当前模式: %s [DFAN=0x%02X]\n",
+                c.bold, fanSeg.c_str(), c.reset, st.fanTier,
                 lgFanModeDisplayZhEn(lgFanIsValidMode(st.actualMode) ? st.actualMode : st.desiredMode),
                 st.dfanRaw & 0xFFu);
     std::printf("  当前温度    : CPU 封装 %s  |  EC PCH VR (TMP1) %s  |  EC 主板 (TMP2) %s\n",
@@ -871,27 +1161,18 @@ bool writeF1HotkeyPrefAndNotify(uint32_t mode) {
     CFStringRef domain = CFStringCreateWithCString(kCFAllocatorDefault, kLGFanHudPrefsDomain, kCFStringEncodingUTF8);
     CFStringRef key    = CFStringCreateWithCString(kCFAllocatorDefault, kLGFanPrefKeyF1HotkeyMode, kCFStringEncodingUTF8);
     CFStringRef valStr = CFStringCreateWithCString(kCFAllocatorDefault, lgFanF1HotkeyModeKey(mode), kCFStringEncodingUTF8);
-    CFStringRef notif  = CFStringCreateWithCString(kCFAllocatorDefault, kLGFanReloadPrefsNotificationName, kCFStringEncodingUTF8);
 
-    if (!domain || !key || !valStr || !notif) {
+    if (!domain || !key || !valStr) {
         if (domain) CFRelease(domain);
         if (key) CFRelease(key);
         if (valStr) CFRelease(valStr);
-        if (notif) CFRelease(notif);
         return false;
     }
 
     CFPreferencesSetAppValue(key, valStr, domain);
     Boolean synced = CFPreferencesAppSynchronize(domain);
+    postReloadPrefsNotification();
 
-    CFNotificationCenterPostNotificationWithOptions(
-        CFNotificationCenterGetDistributedCenter(),
-        notif,
-        nullptr,
-        nullptr,
-        kCFNotificationDeliverImmediately | kCFNotificationPostToAllSessions);
-
-    CFRelease(notif);
     CFRelease(valStr);
     CFRelease(key);
     CFRelease(domain);
@@ -919,7 +1200,6 @@ int runHotkeyF1(const LGFanCliCommand &cmd) {
     bool isExplicit = false;
     readF1HotkeyPref(prefMode, isExplicit);
 
-    // Opportunistically read live EC 0x73 FNLK state if driver v0.2.0 is loaded
     bool driverConnected = false;
     bool hasDiag = false;
     uint8_t ec73Fnlk = 0;
@@ -974,12 +1254,12 @@ int runHotkeyF1(const LGFanCliCommand &cmd) {
         std::printf("  EC 0x73 FNLK: FNLK=%s%u%s (raw=0x%02X, Fn-Lock %s)\n",
                     fnlkOn ? c.cyan : c.dim, fnlkOn ? 1u : 0u, c.reset,
                     ec73Fnlk, fnlkOn ? "ON" : "OFF");
-        std::printf("  Carbon F1   : 预期状态 %s%s%s (零辅助功能权限, kVK_F1=122)\n",
+        std::printf("  Carbon F1   : 预期状态 %s%s%s (零辅助功能权限, kVK_F1=122 + 修饰键)\n",
                     expectedArmed ? c.green : c.yellow,
                     expectedArmed ? "已注册监听 ✓" : "未拦截 F1",
                     c.reset);
     } else if (driverConnected) {
-        std::printf("  EC 0x73 FNLK: 驱动已加载但未返回 v2 诊断 (请升级至 LGGramFan v0.2.0)\n");
+        std::printf("  EC 0x73 FNLK: 驱动已加载但未返回 v3 诊断 (请升级至 LGGramFan v0.3.0)\n");
     } else {
         std::printf("  EC 0x73 FNLK: 驱动未加载 (在 auto 模式下将待驱动连接后自动检测)\n");
     }
@@ -991,45 +1271,50 @@ int runHotkeyF1(const LGFanCliCommand &cmd) {
 
 void printHelp() {
     std::printf(
-        "lgfan v%s — LG gram Style 16 冷却模式、EC 诊断与风扇控制命令行工具\n"
+        "lgfan v%s — LG gram Style 16 双维度性能 (RAPL) 与冷却控制命令行工具\n"
+        "\n"
+        "硬件快捷键 (v0.3.0):\n"
+        "  Fn+F1                 循环切换性能模式 (节能 -> 标准 -> 高性能)，自动恢复对应记忆冷却档\n"
+        "  Fn+F9 / ⌥/⇧/⌃+Fn+F1   独立循环切换当前性能档的冷却模式 (极静 -> 安静 -> 标准 -> 高性能) 并持久化记忆\n"
         "\n"
         "用法 (Usage):\n"
-        "  lgfan [status] [--json]                  查看当前冷却模式、转速、温度与驱动状态\n"
-        "  lgfan <low|silent|normal|high> [--no-hud] [--json]\n"
-        "                                           快速切换冷却模式\n"
-        "  lgfan set <mode> [--no-hud] [--json]     设置冷却模式\n"
-        "  lgfan cycle [--no-hud] [--json]          按循环顺序切换 (极静 -> 安静 -> 标准 -> 高性能)\n"
-        "  lgfan watch [interval_sec]               实时刷新监控 (默认 1.0 秒, Ctrl-C 退出)\n"
-        "  lgfan diag [--json]                      查看 TFN1._FST / RPM 来源 / 关键 EC 寄存器诊断\n"
-        "  lgfan ec-dump [--ext] [--json]           只读转储 256B EC 寄存器 (默认 0x00..0xFF, --ext 0x100..0x1FF)\n"
-        "  lgfan rpm-source <spec> [--json]         实时校准 RPM 采集源并立即返回转速\n"
-        "  lgfan hotkey-f1 <auto|on|off|status> [--json]\n"
-        "                                           配置或查看 lgfan-hud 零权限 Carbon F1 快捷键策略\n"
-        "  lgfan osd-test [mode] [--trigger <src>]  发送分布式通知预览桌面 OSD 弹窗 (无需加载驱动)\n"
-        "  lgfan --help | -h                        显示此帮助信息\n"
-        "  lgfan --version | -V                     显示版本号\n"
+        "  lgfan [status] [--json]                            查看性能档、RAPL PL1/PL2、冷却档、记忆映射与温度\n"
+        "  lgfan perf <eco|balanced|performance|cycle> [--no-hud] [--json]\n"
+        "                                                     切换或循环性能模式 (控制 Intel RAPL PL1/PL2)\n"
+        "  lgfan cool <low|silent|normal|high|cycle> [--for <eco|balanced|performance>] [--no-hud] [--json]\n"
+        "                                                     设置/循环冷却模式，或用 --for 指定某性能档的记忆冷却\n"
+        "  lgfan <low|silent|normal|high|cycle> [--no-hud] [--json]\n"
+        "                                                     快捷别名 (等同于 lgfan cool <...>)\n"
+        "  lgfan watch [interval_sec]                         实时刷新监控 (默认 1.0 秒, Ctrl-C 退出)\n"
+        "  lgfan diag [--json]                                查看 TFN1 / RPM / Intel RAPL / EC 诊断\n"
+        "  lgfan ec-dump [--ext] [--json]                     只读转储 256B EC 寄存器 (默认 0x00..0xFF, --ext 0x100..0x1FF)\n"
+        "  lgfan rpm-source <spec> [--json]                   实时校准 RPM 采集源并立即返回读数\n"
+        "  lgfan hotkey-f1 <auto|on|off|status> [--json]      配置/查看 lgfan-hud 零权限 Carbon F1 兜底策略\n"
+        "  lgfan osd-test [perf|cool] <mode> [--trigger <src>]\n"
+        "                                                     发送分布式通知预览桌面双维度 OSD (无需加载驱动)\n"
+        "  lgfan --help | -h                                  显示此帮助信息\n"
+        "  lgfan --version | -V                               显示版本号\n"
         "\n"
-        "模式别名 (Mode Aliases):\n"
-        "  low     | 3 | 极静                       极静模式 (DFAN=0x33, TFN2._FSL=10, 开机默认)\n"
-        "  silent  | 1 | quiet | 安静               安静模式 (DFAN=0x11, TFN2._FSL=30)\n"
-        "  normal  | 0 | opt | balanced | 标准      标准模式 (DFAN=0x00, TFN2._FSL=50)\n"
-        "  high    | 2 | perf | max | 高性能        高性能模式 (DFAN=0x22, TFN2._FSL=70)\n"
+        "性能模式别名 (Performance Aliases):\n"
+        "  eco         | 0 | save | powersave | 节能          节能模式 (默认 PL1 12W / PL2 18W)\n"
+        "  balanced    | 1 | normal | std | 标准              标准模式 (开机默认 PL1 ~28W / PL2 45W)\n"
+        "  performance | 2 | perf | high | boost | 高性能     高性能模式 (PL1 38W / PL2 56W)\n"
+        "\n"
+        "冷却模式别名 (Cooling Aliases):\n"
+        "  low    | 3 | 极静                                  极静 (DFAN=0x33, TFN2._FSL=10)\n"
+        "  silent | 1 | quiet | 安静                          安静 (DFAN=0x11, TFN2._FSL=30)\n"
+        "  normal | 0 | opt | balanced | 标准                 标准 (DFAN=0x00, TFN2._FSL=50)\n"
+        "  high   | 2 | max | 高性能                          高性能 (DFAN=0x22, TFN2._FSL=70)\n"
         "\n"
         "RPM 来源规格 (rpm-source <spec>):\n"
-        "  auto                  自动探测 (TFN1._FST -> EC16_LE 0xB4 -> FRPM 0xCB*100 -> CFSH/CFSP)\n"
-        "  fst                   仅使用 ACPI TFN1._FST\n"
-        "  fspd | frpm           快捷别名: fspd=ec16le:0xB4, frpm=ec8x100:0xCB\n"
-        "  ec16le:<hex>          EC 16-bit 小端 (偏移 0x00..0x1FE)\n"
-        "  ec16be:<hex>          EC 16-bit 大端 (偏移 0x00..0x1FE)\n"
-        "  ec8x100:<hex>         EC 8-bit ×100  (偏移 0x00..0x1FF)\n"
-        "  ec8x50:<hex>          EC 8-bit ×50   (偏移 0x00..0x1FF)\n"
-        "  ec8x25:<hex>          EC 8-bit ×25   (偏移 0x00..0x1FF)\n"
+        "  auto | fst | fspd | frpm | ec16le:<hex> | ec16be:<hex> | ec8x100:<hex> | ec8x50:<hex> | ec8x25:<hex>\n"
         "\n"
         "选项 (Options):\n"
         "  --json                 以 JSON 格式输出结果\n"
         "  --no-hud               切换模式时静默执行，不触发桌面 OSD 弹窗\n"
+        "  --for <perf>           配合 cool <mode> 指定绑定的性能档位 (eco|balanced|performance)\n"
         "  --ext                  配合 ec-dump 读取扩展 EC 地址段 0x100..0x1FF\n"
-        "  --trigger <src>        配合 osd-test 指定来源标签 (fn_f1|fn_q|cli|auto)\n",
+        "  --trigger <src>        配合 osd-test 指定来源标签 (fn_f1|fn_f9|mod_fn_f1|cli|auto)\n",
         LGGRAM_FAN_VERSION_STR);
 }
 
@@ -1048,18 +1333,43 @@ void setDictInt32(CFMutableDictionaryRef dict, const char *keyStr, int32_t value
 }
 
 int runOsdTest(const LGFanCliCommand &cmd) {
-    uint32_t mode = cmd.hasExplicitMode ? cmd.targetMode : kLGFanModeLow;
-    LGGramFanAsyncEvent ev = lgFanSampleEventForMode(mode, cmd.osdTrigger);
-    bool usedLiveTelemetry = false;
+    uint32_t trigger = cmd.osdTrigger;
+    if (!cmd.hasExplicitTrigger) {
+        trigger = (cmd.osdChangeKind == kLGFanChangePerformance)
+            ? kLGFanTriggerHotkeyFnF1
+            : kLGFanTriggerCli;
+    }
 
-    // Opportunistically read live telemetry if driver is already loaded
+    LGGramFanAsyncEvent ev = (cmd.osdChangeKind == kLGFanChangePerformance)
+        ? lgFanSampleEventForPerf(cmd.hasExplicitMode ? cmd.targetPerfMode : kLGFanPerfBalanced, trigger)
+        : lgFanSampleEventForCooling(cmd.hasExplicitMode ? cmd.targetMode : kLGFanModeLow, kLGFanPerfBalanced, trigger);
+
+    bool usedLiveTelemetry = false;
     LGFanClient client;
     if (client.open() == LGFanClient::OpenResult::Ok) {
         LGGramFanStatus st{};
         if (client.getStatus(st) == KERN_SUCCESS) {
-            if (!cmd.hasExplicitMode && lgFanIsValidMode(st.actualMode)) {
-                ev.mode = st.actualMode;
-                ev.dfanRaw = st.dfanRaw;
+            if (cmd.osdChangeKind == kLGFanChangePerformance) {
+                if (!cmd.hasExplicitMode && lgFanIsValidPerfMode(st.perfMode)) {
+                    ev.perfMode = st.perfMode;
+                }
+                ev.coolingMode = lgGramUnpackCoolingForPerf(st.coolingMapPacked, ev.perfMode);
+                ev.dfanRaw     = lgGramFanModeToDfanByte(ev.coolingMode);
+            } else {
+                if (!cmd.hasExplicitMode && lgFanIsValidMode(st.actualMode)) {
+                    ev.coolingMode = st.actualMode;
+                    ev.dfanRaw     = st.dfanRaw;
+                }
+                if (lgFanIsValidPerfMode(st.perfMode)) {
+                    ev.perfMode = st.perfMode;
+                }
+            }
+            if (st.pl1Milliwatts > 0u) {
+                ev.pl1Watts = (st.pl1Milliwatts + 500u) / 1000u;
+            }
+            uint32_t pl2W = lgGramUnpackPl2Watts(st.coolingMapPacked);
+            if (pl2W > 0u) {
+                ev.pl2Watts = pl2W;
             }
             ev.fanRpm      = st.fanRpm;
             ev.cpuPkgTempC = static_cast<int16_t>(st.cpuPkgTempC);
@@ -1071,7 +1381,7 @@ int runOsdTest(const LGFanCliCommand &cmd) {
     }
 
     CFMutableDictionaryRef userInfo = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 8,
+        kCFAllocatorDefault, 12,
         &kCFTypeDictionaryKeyCallBacks,
         &kCFTypeDictionaryValueCallBacks);
     if (!userInfo) {
@@ -1079,14 +1389,18 @@ int runOsdTest(const LGFanCliCommand &cmd) {
         return 1;
     }
 
-    setDictInt32(userInfo, kLGFanOsdKeyMode,    static_cast<int32_t>(ev.mode));
-    setDictInt32(userInfo, kLGFanOsdKeyRpm,     static_cast<int32_t>(ev.fanRpm));
-    setDictInt32(userInfo, kLGFanOsdKeyCpuTemp, static_cast<int32_t>(ev.cpuPkgTempC));
-    setDictInt32(userInfo, kLGFanOsdKeyEcTmp1,  static_cast<int32_t>(ev.ecTmp1C));
-    setDictInt32(userInfo, kLGFanOsdKeyEcTmp2,  static_cast<int32_t>(ev.ecTmp2C));
-    setDictInt32(userInfo, kLGFanOsdKeyDfan,    static_cast<int32_t>(ev.dfanRaw & 0xFFu));
-    setDictInt32(userInfo, kLGFanOsdKeyTrigger, static_cast<int32_t>(ev.triggerSource));
-    setDictInt32(userInfo, kLGFanOsdKeySeq,     static_cast<int32_t>(ev.changeSeq));
+    setDictInt32(userInfo, kLGFanOsdKeyChangeKind, static_cast<int32_t>(ev.changeKind));
+    setDictInt32(userInfo, kLGFanOsdKeyPerfMode,   static_cast<int32_t>(ev.perfMode));
+    setDictInt32(userInfo, kLGFanOsdKeyMode,       static_cast<int32_t>(ev.coolingMode));
+    setDictInt32(userInfo, kLGFanOsdKeyPl1Watts,   static_cast<int32_t>(ev.pl1Watts));
+    setDictInt32(userInfo, kLGFanOsdKeyPl2Watts,   static_cast<int32_t>(ev.pl2Watts));
+    setDictInt32(userInfo, kLGFanOsdKeyRpm,        static_cast<int32_t>(ev.fanRpm));
+    setDictInt32(userInfo, kLGFanOsdKeyCpuTemp,    static_cast<int32_t>(ev.cpuPkgTempC));
+    setDictInt32(userInfo, kLGFanOsdKeyEcTmp1,     static_cast<int32_t>(ev.ecTmp1C));
+    setDictInt32(userInfo, kLGFanOsdKeyEcTmp2,     static_cast<int32_t>(ev.ecTmp2C));
+    setDictInt32(userInfo, kLGFanOsdKeyDfan,       static_cast<int32_t>(ev.dfanRaw & 0xFFu));
+    setDictInt32(userInfo, kLGFanOsdKeyTrigger,    static_cast<int32_t>(ev.triggerSource));
+    setDictInt32(userInfo, kLGFanOsdKeySeq,        static_cast<int32_t>(ev.changeSeq));
 
     CFStringRef notifName = CFStringCreateWithCString(
         kCFAllocatorDefault, kLGFanOsdNotificationName, kCFStringEncodingUTF8);
@@ -1112,8 +1426,14 @@ int runOsdTest(const LGFanCliCommand &cmd) {
             "{\n"
             "  \"ok\": true,\n"
             "  \"notification\": \"%s\",\n"
-            "  \"mode\": %u,\n"
-            "  \"modeKey\": \"%s\",\n"
+            "  \"changeKind\": %u,\n"
+            "  \"changeKindKey\": \"%s\",\n"
+            "  \"perfMode\": %u,\n"
+            "  \"perfModeKey\": \"%s\",\n"
+            "  \"coolingMode\": %u,\n"
+            "  \"coolingModeKey\": \"%s\",\n"
+            "  \"pl1Watts\": %u,\n"
+            "  \"pl2Watts\": %u,\n"
             "  \"rpm\": %u,\n"
             "  \"cpuTemp\": %d,\n"
             "  \"ecTmp1\": %d,\n"
@@ -1121,25 +1441,40 @@ int runOsdTest(const LGFanCliCommand &cmd) {
             "  \"liveTelemetry\": %s\n"
             "}\n",
             kLGFanOsdNotificationName,
-            ev.mode,
-            lgFanModeKey(ev.mode),
+            ev.changeKind,
+            lgFanChangeKindKey(ev.changeKind),
+            ev.perfMode,
+            lgFanPerfModeKey(ev.perfMode),
+            ev.coolingMode,
+            lgFanModeKey(ev.coolingMode),
+            ev.pl1Watts,
+            ev.pl2Watts,
             ev.fanRpm,
             static_cast<int>(ev.cpuPkgTempC),
             static_cast<int>(ev.ecTmp1C),
             lgFanTriggerKey(ev.triggerSource),
             usedLiveTelemetry ? "true" : "false");
     } else {
-        std::printf("✓ 已发送 OSD 预览通知 (%s)\n", kLGFanOsdNotificationName);
         const std::string fanSeg = lgFanFormatHudFanSegment(ev.fanRpm);
-        std::printf("  模式: %s  |  %s  |  CPU: %s  |  机身(TMP1): %s  |  来源: %s (%s)\n",
-                    lgFanModeDisplayZhEn(ev.mode),
+        std::printf("✓ 已发送 OSD 预览通知 (%s, 维度: %s)\n",
+                    kLGFanOsdNotificationName,
+                    (ev.changeKind == kLGFanChangePerformance) ? "性能模式" : "冷却模式");
+        std::printf("  性能: %s (PL1 %uW)  |  冷却: %s  |  %s  |  CPU: %s  |  机身(TMP1): %s  |  来源: %s (%s)\n",
+                    lgFanPerfModeDisplayZhEn(ev.perfMode),
+                    ev.pl1Watts,
+                    lgFanModeDisplayZhEn(ev.coolingMode),
                     fanSeg.c_str(),
                     formatTemp(ev.cpuPkgTempC).c_str(),
                     formatTemp(ev.ecTmp1C).c_str(),
                     lgFanTriggerHudTag(ev.triggerSource),
                     usedLiveTelemetry ? "实时遥测" : "模拟遥测");
-        std::printf("  提示: 若未看到弹窗，请确认 lgfan-hud 正在运行，或直接执行 lgfan-hud --preview %s\n",
-                    lgFanModeKey(ev.mode));
+        if (ev.changeKind == kLGFanChangePerformance) {
+            std::printf("  提示: 若未看到弹窗，可执行 lgfan-hud --preview perf %s\n",
+                        lgFanPerfModeKey(ev.perfMode));
+        } else {
+            std::printf("  提示: 若未看到弹窗，可执行 lgfan-hud --preview cool %s\n",
+                        lgFanModeKey(ev.coolingMode));
+        }
     }
     return 0;
 }
@@ -1188,7 +1523,7 @@ int runWatch(LGFanClient &client, double intervalSec) {
         LGGramFanStatus st{};
         kern_return_t kr = client.getStatus(st);
         if (kr != KERN_SUCCESS) {
-            std::fprintf(stderr, "\n错误: 读取风扇状态失败: 0x%08x (%s)\n",
+            std::fprintf(stderr, "\n错误: 读取状态失败: 0x%08x (%s)\n",
                          static_cast<unsigned int>(kr), mach_error_string(kr));
             return 1;
         }
@@ -1201,7 +1536,7 @@ int runWatch(LGFanClient &client, double intervalSec) {
 
         char banner[160];
         std::snprintf(banner, sizeof(banner),
-                      "LG gram 实时冷却监控  [%s | 每 %.1fs 刷新 | Ctrl-C 退出]",
+                      "LG gram 实时性能与冷却监控  [%s | 每 %.1fs 刷新 | Ctrl-C 退出]",
                       ts, intervalSec);
 
         if (isTty) {
@@ -1248,8 +1583,10 @@ int main(int argc, char **argv) {
             return runHotkeyF1(cmd);
 
         case kCliActionStatus:
-        case kCliActionSet:
-        case kCliActionCycle:
+        case kCliActionCoolSet:
+        case kCliActionCoolCycle:
+        case kCliActionPerfSet:
+        case kCliActionPerfCycle:
         case kCliActionWatch:
         case kCliActionDiag:
         case kCliActionEcDump:
@@ -1317,10 +1654,18 @@ int main(int argc, char **argv) {
     kern_return_t kr = KERN_SUCCESS;
     if (cmd.action == kCliActionStatus) {
         kr = client.getStatus(st);
-    } else if (cmd.action == kCliActionSet) {
-        kr = client.setMode(cmd.targetMode, !cmd.noHud, st);
-    } else if (cmd.action == kCliActionCycle) {
-        kr = client.cycleMode(!cmd.noHud, st);
+    } else if (cmd.action == kCliActionPerfSet) {
+        kr = client.setPerfMode(cmd.targetPerfMode, !cmd.noHud, kLGFanTriggerCli, st);
+    } else if (cmd.action == kCliActionPerfCycle) {
+        kr = client.cyclePerfMode(!cmd.noHud, kLGFanTriggerCli, st);
+    } else if (cmd.action == kCliActionCoolSet) {
+        if (cmd.hasForPerfMode) {
+            kr = client.setPerfCoolingMap(cmd.forPerfMode, cmd.targetMode, true, !cmd.noHud, st);
+        } else {
+            kr = client.setMode(cmd.targetMode, !cmd.noHud, kLGFanTriggerCli, st);
+        }
+    } else if (cmd.action == kCliActionCoolCycle) {
+        kr = client.cycleMode(!cmd.noHud, kLGFanTriggerCli, st);
     }
 
     if (kr != KERN_SUCCESS) {
@@ -1328,12 +1673,30 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    // Persist per-performance cooling mapping whenever CLI changes cooling mode/map
+    if (cmd.action == kCliActionCoolSet) {
+        uint32_t perfToSave = cmd.hasForPerfMode ? cmd.forPerfMode : st.perfMode;
+        uint32_t coolToSave = cmd.hasForPerfMode ? cmd.targetMode : st.desiredMode;
+        if (lgFanIsValidPerfMode(perfToSave) && lgFanIsValidMode(coolToSave)) {
+            persistCoolingPrefAndNotify(perfToSave, coolToSave);
+        }
+    } else if (cmd.action == kCliActionCoolCycle) {
+        if (lgFanIsValidPerfMode(st.perfMode) && lgFanIsValidMode(st.desiredMode)) {
+            persistCoolingPrefAndNotify(st.perfMode, st.desiredMode);
+        }
+    }
+
     if (cmd.jsonOutput) {
         printStatusJson(st);
     } else if (cmd.action == kCliActionStatus) {
         printStatusPretty(st);
+    } else if (cmd.action == kCliActionPerfSet || cmd.action == kCliActionPerfCycle) {
+        printPerfChangedCompact(st, cmd.action == kCliActionPerfCycle);
     } else {
-        printModeChangedCompact(st, cmd.action == kCliActionCycle);
+        printCoolingChangedCompact(st,
+                                   cmd.action == kCliActionCoolCycle,
+                                   cmd.hasForPerfMode,
+                                   cmd.forPerfMode);
     }
 
     return 0;

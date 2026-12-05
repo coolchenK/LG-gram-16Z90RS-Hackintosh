@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// LGGramFanUserClient.cpp — Multi-client IOUserClient with async mode-change notifications,
-// read-only EC range dump, live RPM calibration, and diagnostics.
+// LGGramFanUserClient.cpp — Multi-client IOUserClient with v3 async notifications,
+// Performance/Cooling mode control, per-perf cooling map, EC dump, and diagnostics.
 
 #include "LGGramFan.hpp"
 
@@ -113,13 +113,21 @@ IOReturn LGGramFanUserClient::externalMethod(uint32_t selector,
             }
             const uint32_t mode = static_cast<uint32_t>(mode64);
             const bool notifyHud = (args->scalarInputCount >= 2u) && (args->scalarInput[1] != 0u);
+            uint32_t triggerSource = kLGFanTriggerCli;
+            if (args->scalarInputCount >= 3u) {
+                const uint64_t trig64 = args->scalarInput[2];
+                if (trig64 > static_cast<uint64_t>(kLGFanTriggerOther)) {
+                    return kIOReturnBadArgument;
+                }
+                triggerSource = static_cast<uint32_t>(trig64);
+            }
             if (args->structureOutput != nullptr &&
                 args->structureOutputSize < sizeof(LGGramFanStatus)) {
                 return kIOReturnBadArgument;
             }
 
             LGGramFanStatus status {};
-            const IOReturn kr = provider_->handleSetMode(mode, notifyHud, status);
+            const IOReturn kr = provider_->handleSetMode(mode, notifyHud, triggerSource, status);
             if (args->structureOutput != nullptr) {
                 memcpy(args->structureOutput, &status, sizeof(status));
                 args->structureOutputSize = sizeof(status);
@@ -230,6 +238,96 @@ IOReturn LGGramFanUserClient::externalMethod(uint32_t selector,
             if (kr == kIOReturnSuccess) {
                 memcpy(args->structureOutput, &diag, sizeof(diag));
                 args->structureOutputSize = sizeof(diag);
+            }
+            return kr;
+        }
+
+        case kLGFanCmdSetPerfMode: {
+            if (args->scalarInputCount < 1u || !args->scalarInput) {
+                return kIOReturnBadArgument;
+            }
+            const uint64_t perf64 = args->scalarInput[0];
+            if (perf64 >= static_cast<uint64_t>(kLGFanPerfCount)) {
+                return kIOReturnBadArgument;
+            }
+            const bool notifyHud = (args->scalarInputCount >= 2u) && (args->scalarInput[1] != 0u);
+            uint32_t triggerSource = kLGFanTriggerCli;
+            if (args->scalarInputCount >= 3u) {
+                const uint64_t trig64 = args->scalarInput[2];
+                if (trig64 > static_cast<uint64_t>(kLGFanTriggerOther)) {
+                    return kIOReturnBadArgument;
+                }
+                triggerSource = static_cast<uint32_t>(trig64);
+            }
+            if (args->structureOutput != nullptr &&
+                args->structureOutputSize < sizeof(LGGramFanStatus)) {
+                return kIOReturnBadArgument;
+            }
+
+            LGGramFanStatus status {};
+            const IOReturn kr = provider_->handleSetPerfMode(static_cast<uint32_t>(perf64),
+                                                             notifyHud, triggerSource, status);
+            if (args->structureOutput != nullptr) {
+                memcpy(args->structureOutput, &status, sizeof(status));
+                args->structureOutputSize = sizeof(status);
+            }
+            return kr;
+        }
+
+        case kLGFanCmdCyclePerfMode: {
+            if (args->scalarInputCount >= 1u && !args->scalarInput) {
+                return kIOReturnBadArgument;
+            }
+            const bool notifyHud =
+                (args->scalarInputCount >= 1u) && (args->scalarInput[0] != 0u);
+            uint32_t triggerSource = kLGFanTriggerCli;
+            if (args->scalarInputCount >= 2u) {
+                const uint64_t trig64 = args->scalarInput[1];
+                if (trig64 > static_cast<uint64_t>(kLGFanTriggerOther)) {
+                    return kIOReturnBadArgument;
+                }
+                triggerSource = static_cast<uint32_t>(trig64);
+            }
+            if (args->structureOutput != nullptr &&
+                args->structureOutputSize < sizeof(LGGramFanStatus)) {
+                return kIOReturnBadArgument;
+            }
+
+            LGGramFanStatus status {};
+            const IOReturn kr = provider_->handleCyclePerfMode(notifyHud, triggerSource, status);
+            if (args->structureOutput != nullptr) {
+                memcpy(args->structureOutput, &status, sizeof(status));
+                args->structureOutputSize = sizeof(status);
+            }
+            return kr;
+        }
+
+        case kLGFanCmdSetPerfCoolingMap: {
+            if (args->scalarInputCount < 2u || !args->scalarInput) {
+                return kIOReturnBadArgument;
+            }
+            const uint64_t perf64 = args->scalarInput[0];
+            const uint64_t cool64 = args->scalarInput[1];
+            if (perf64 >= static_cast<uint64_t>(kLGFanPerfCount) ||
+                cool64 > static_cast<uint64_t>(kLGFanModeLow)) {
+                return kIOReturnBadArgument;
+            }
+            const bool applyIfCurrent =
+                (args->scalarInputCount < 3u) || (args->scalarInput[2] != 0u);
+            const bool notifyHud =
+                (args->scalarInputCount >= 4u) && (args->scalarInput[3] != 0u);
+            if (args->structureOutput != nullptr &&
+                args->structureOutputSize < sizeof(LGGramFanStatus)) {
+                return kIOReturnBadArgument;
+            }
+
+            LGGramFanStatus status {};
+            const IOReturn kr = provider_->handleSetPerfCoolingMap(
+                static_cast<uint32_t>(perf64), static_cast<uint32_t>(cool64),
+                applyIfCurrent, notifyHud, status);
+            if (args->structureOutput != nullptr) {
+                memcpy(args->structureOutput, &status, sizeof(status));
+                args->structureOutputSize = sizeof(status);
             }
             return kr;
         }
