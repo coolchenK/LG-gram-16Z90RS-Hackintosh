@@ -56,9 +56,9 @@ LG gram Style 16（16Z90RS，2023 款，i5-1340P / Iris Xe / 3200×2000 120 Hz O
 | 内屏亮度 | ✅ | DPCD AUX 背光；Fn 亮度键可用；S0ix 睡眠/关屏唤醒后仍可正常读写 |
 | HEVC Main / Main10 硬解 | ✅ | VideoToolbox 强制硬解测试（含 S0ix 睡眠唤醒后）：Main 8-bit 与 Main10 10-bit 均通过硬件解码 |
 | 内屏 HDR（EDR） | ✅ | 修正 CoreDisplay 代数判断，potential / live QuickTime PQ 10-bit HEVC EDR 均为 2.0（内屏 HDR 走 EDR 路径，系统设置无外接 HDR10 开关属正常） |
-| **真 S0ix 现代待机睡眠** | ✅ | `Deep Idle` 实测 **CC7 99%、PC10 99%、S0i3.0 97.7%**，睡眠期间电源灯熄灭，唤醒零花屏，GPU 四引擎与外设全部恢复 |
+| **睡眠（S0ix 现代待机）** | ✅ | `Deep Idle` 实测 **CC7 99%、PC10 99%、S0i3.0 97.7%**，睡眠期间电源灯熄灭，唤醒零花屏，GPU 四引擎与外设全部恢复（本机 BIOS 原厂仅支持 S0ix，不含传统 S3） |
 | **物理合盖 / 开盖唤醒** | ✅ | `SSDT-LID-PRW0`（仅 Darwin 生效）通过 EC GPE `0x6E` 唤醒并解除 `_Q6C` 2 Hz 热阈值 SCI 风暴 |
-| 传统 S3 睡眠 / 休眠 | ❌ | 固件仅支持现代待机（S0ix），已由真 S0ix 睡眠替代；休眠镜像写入仍不可用 |
+| 休眠（Hibernate 写盘） | ❌ | `hibernatemode 25` 休眠镜像写入磁盘不可用，请保持 `hibernatemode 0` 使用 S0ix 深度睡眠 |
 | 键盘 | ✅ | VoodooPS2；Fn 亮度键、声音键可用 |
 | 触控板 | ✅ | 多指手势；轮询模式；本仓库补丁修复"开机后不响应" |
 | 扬声器 | ✅ | 需安装 `lggram-audiod`（初始化 4 颗功放、打开 0x17 引脚，唤醒后自动重新初始化） |
@@ -350,5 +350,5 @@ OpenCore 1.0.8 EFI for the **LG gram Style 16 (16Z90RS, i5-1340P, Iris Xe A7A0, 
 
 **Known issues / not working**:
 - Apple's Intel TGL framebuffer disables DSC (`DSCSupport=0`) and does not parse HDMI 2.1 `HF-EEODB` extension-block overrides: for 5120×1440 @ 120 Hz ultrawide monitors, use a direct 4-lane Type-C → DisplayPort 1.4 cable (with monitor OSD set to a non-DSC refresh rate) or a standard `/Library/Displays/Contents/Resources/Overrides/` DisplayID 1.3 override over HDMI 2.0.
-- Classic S3 and disk hibernation are unsupported by OEM firmware (replaced by S0ix Deep Idle).
+- Disk hibernation (`hibernatemode 25`) is unsupported (use S0ix Modern Standby sleep with `hibernatemode 0`; OEM firmware has no legacy S3).
 - Internal DMIC (Intel SST), Wi-Fi 7 MLO / WPA3-only networks, forced Chrome HDR (`--force-color-profile=hdr10`).
