@@ -41,38 +41,38 @@ struct ModeVisualSpec {
 
 CGFloat spinDegreesForCoolingMode(uint32_t coolMode) {
     switch (coolMode) {
-        case kLGFanModeSilent: return 90.0;
-        case kLGFanModeLow:    return 220.0;
+        case kLGFanModeSilent: return 0.0;
+        case kLGFanModeLow:    return 150.0;
         case kLGFanModeNormal: return 360.0;
         case kLGFanModeHigh:   return 540.0;
-        default:               return 220.0;
+        default:               return 360.0;
     }
 }
 
 ModeVisualSpec specForCoolingMode(uint32_t coolMode) {
     switch (coolMode) {
         case kLGFanModeSilent:
-            // Soft Violet #A78BFA (1/4 bars — distinct indicator for EC 400MHz lock)
-            return { kLGFanModeSilent, 0xA7 / 255.0, 0x8B / 255.0, 0xFA / 255.0, 90.0, 1u, 4u,
+            // Emerald #34D399 (1/4 bars — DFAN=0x33, fan off / noNoise, unthrottled)
+            return { kLGFanModeSilent, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 0.0, 1u, 4u,
                      lgFanModeTitleZh(kLGFanModeSilent), lgFanModeBadgeEn(kLGFanModeSilent),
                      lgFanModeSubtitleZh(kLGFanModeSilent), "无声 Silent" };
         case kLGFanModeLow:
-            // Emerald #34D399 (2/4 bars — daily quiet unthrottled recommended default)
-            return { kLGFanModeLow, 0x34 / 255.0, 0xD3 / 255.0, 0x99 / 255.0, 220.0, 2u, 4u,
+            // Soft Violet #A78BFA (2/4 bars — DFAN=0x11, low fan + EC 400MHz lock)
+            return { kLGFanModeLow, 0xA7 / 255.0, 0x8B / 255.0, 0xFA / 255.0, 150.0, 2u, 4u,
                      lgFanModeTitleZh(kLGFanModeLow), lgFanModeBadgeEn(kLGFanModeLow),
                      lgFanModeSubtitleZh(kLGFanModeLow), "低噪 Low" };
         case kLGFanModeNormal:
-            // Silver White #E2E8F0 (3/4 bars)
+            // Silver White #E2E8F0 (3/4 bars — DFAN=0x00, boot default)
             return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 360.0, 3u, 4u,
                      lgFanModeTitleZh(kLGFanModeNormal), lgFanModeBadgeEn(kLGFanModeNormal),
                      lgFanModeSubtitleZh(kLGFanModeNormal), "标准 Normal" };
         case kLGFanModeHigh:
-            // Vibrant Orange #FB923C (4/4 bars)
+            // Vibrant Orange #FB923C (4/4 bars — DFAN=0x22)
             return { kLGFanModeHigh, 0xFB / 255.0, 0x92 / 255.0, 0x3C / 255.0, 540.0, 4u, 4u,
                      lgFanModeTitleZh(kLGFanModeHigh), lgFanModeBadgeEn(kLGFanModeHigh),
                      lgFanModeSubtitleZh(kLGFanModeHigh), "高性能 High" };
         default:
-            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 220.0, 2u, 4u,
+            return { kLGFanModeNormal, 0xE2 / 255.0, 0xE8 / 255.0, 0xF0 / 255.0, 360.0, 3u, 4u,
                      lgFanModeTitleZh(coolMode), lgFanModeBadgeEn(coolMode),
                      lgFanModeSubtitleZh(coolMode), "未知" };
     }
@@ -801,16 +801,18 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
     _rotorLayer.accentB = b;
     [_rotorLayer setNeedsDisplay];
 
-    // Smooth ease-out clockwise spin; removedOnCompletion=YES guarantees 0% GPU/CPU once finished
+    // Smooth ease-out clockwise spin; deg <= 0 keeps blades visibly stationary for Silent (fan off).
     [_rotorLayer removeAnimationForKey:@"lgFanRotorSpin"];
-    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    spin.fromValue = @(0.0);
-    spin.toValue = @(-deg * M_PI / 180.0);
-    spin.duration = kHudRotorSpinDuration;
-    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    spin.removedOnCompletion = YES;
-    spin.fillMode = kCAFillModeRemoved;
-    [_rotorLayer addAnimation:spin forKey:@"lgFanRotorSpin"];
+    if (deg > 0.0) {
+        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        spin.fromValue = @(0.0);
+        spin.toValue = @(-deg * M_PI / 180.0);
+        spin.duration = kHudRotorSpinDuration;
+        spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        spin.removedOnCompletion = YES;
+        spin.fillMode = kCAFillModeRemoved;
+        [_rotorLayer addAnimation:spin forKey:@"lgFanRotorSpin"];
+    }
 
     [self setNeedsDisplay:YES];
 }
@@ -1262,7 +1264,7 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
     const CGFloat gap    = 6.0;
     const CGFloat totalW = kHudWidth - barX * 2.0;
 
-    // Bottom 4-segment cooling mode bar (true hardware order): Silent(400MHz) | Low | Normal | High
+    // Bottom 4-segment cooling mode bar (true 16Z90RS BIOS order): Silent(0x33) | Low(0x11, 400MHz) | Normal(0x00) | High(0x22)
     {
         const uint32_t orderedCool[4] = {
             kLGFanModeSilent, kLGFanModeLow, kLGFanModeNormal, kLGFanModeHigh
@@ -1354,8 +1356,10 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
 - (NSString *)formatPerfPrimaryTelemetry:(const LGGramFanAsyncEvent &)event {
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
     NSString *coolZh = [NSString stringWithUTF8String:lgFanModeShortZh(event.coolingMode)];
-    if (event.coolingMode == kLGFanModeSilent) {
+    if (event.coolingMode == kLGFanModeLow) {
         [parts addObject:[NSString stringWithFormat:@"冷却: %@(400MHz)", coolZh]];
+    } else if (event.coolingMode == kLGFanModeSilent) {
+        [parts addObject:[NSString stringWithFormat:@"冷却: %@(停转)", coolZh]];
     } else {
         [parts addObject:[NSString stringWithFormat:@"冷却: %@", coolZh]];
     }
@@ -1394,7 +1398,7 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
 - (void)applyVisualsForEvent:(const LGGramFanAsyncEvent &)event {
     const BOOL isPerfHud = (event.changeKind == kLGFanChangePerformance);
     const uint32_t validPerf = lgFanIsValidPerfMode(event.perfMode) ? event.perfMode : kLGFanPerfBalanced;
-    const uint32_t validCool = lgFanIsValidMode(event.coolingMode) ? event.coolingMode : kLGFanModeLow;
+    const uint32_t validCool = lgFanIsValidMode(event.coolingMode) ? event.coolingMode : kLGFanModeNormal;
 
     ModeVisualSpec spec = isPerfHud
         ? specForPerfMode(validPerf, validCool)
@@ -1452,9 +1456,12 @@ void writePersistedCoolingPref(uint32_t perfMode, uint32_t coolMode) {
     } else {
         _primaryContextLabel.stringValue = [self formatCoolingPrimaryTelemetry:event];
         NSString *perfZh = [NSString stringWithUTF8String:lgFanPerfModeShortZh(validPerf)];
-        if (validCool == kLGFanModeSilent) {
+        if (validCool == kLGFanModeLow) {
             _secondaryContextLabel.stringValue =
                 [NSString stringWithFormat:@"EC 硬件锁频 400MHz · 已为「%@」记住", perfZh];
+        } else if (validCool == kLGFanModeSilent) {
+            _secondaryContextLabel.stringValue =
+                [NSString stringWithFormat:@"风扇停转零风噪 · 已为「%@」记住", perfZh];
         } else {
             _secondaryContextLabel.stringValue =
                 [NSString stringWithFormat:@"已为「%@」记住此冷却档", perfZh];
@@ -1985,7 +1992,7 @@ static void printHudHelp() {
         "\n"
         "用法 (Usage):\n"
         "  lgfan-hud                                            作为常驻后台守护进程启动 (0%% 空闲 CPU)\n"
-        "  lgfan-hud --preview [cool] [low|silent|normal|high]  预览冷却模式 OSD 弹窗 (默认 2.4 秒)\n"
+        "  lgfan-hud --preview [cool] [silent|low|normal|high]  预览冷却模式 OSD 弹窗 (默认 2.4 秒)\n"
         "  lgfan-hud --preview perf [eco|balanced|performance]  预览性能模式 OSD 弹窗 (默认 2.4 秒)\n"
         "  lgfan-hud --preview ... --trigger <src>              指定预览触发来源 (fn_f1|fn_shift_f1|cli|auto)\n"
         "  lgfan-hud --preview ... --duration <sec>             自定义显示时长 (0.2..30.0 秒)\n"
@@ -1998,7 +2005,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL previewMode = NO;
         uint32_t previewChangeKind = kLGFanChangeCooling;
-        uint32_t previewCoolMode   = kLGFanModeLow;
+        uint32_t previewCoolMode   = kLGFanModeSilent;
         uint32_t previewPerfMode   = kLGFanPerfBalanced;
         uint32_t previewTrigger    = kLGFanTriggerHotkeyModFnF1;
         bool hasExplicitTrigger    = false;

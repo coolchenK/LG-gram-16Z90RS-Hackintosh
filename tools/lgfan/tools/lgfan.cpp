@@ -67,8 +67,8 @@ struct AnsiPalette {
 
     const char *modeColor(uint32_t mode) const {
         switch (mode) {
-            case kLGFanModeSilent: return yellow;
-            case kLGFanModeLow:    return green;
+            case kLGFanModeSilent: return green;
+            case kLGFanModeLow:    return yellow;
             case kLGFanModeNormal: return white;
             case kLGFanModeHigh:   return orange;
             default:               return yellow;
@@ -625,11 +625,11 @@ void printStatusPretty(const LGGramFanStatus &st, const char *headerBanner = nul
     std::printf("驱动状态     : VirtualSMC %s%s%s  |  OREP (Fn+F1) %s%s%s\n",
                 vsmc ? c.green : c.yellow, vsmc ? "已注册 ✓" : "未注册", c.reset,
                 orep ? c.green : c.yellow, orep ? "已启用 ✓" : "未启用", c.reset);
-    std::printf("               TFN1 %s%s%s / TFN2 %s%s%s / LGEC %s%s%s  |  开机低噪 %s%s%s\n",
+    std::printf("               TFN1 %s%s%s / TFN2 %s%s%s / LGEC %s%s%s  |  无声停转 %s%s%s\n",
                 tfn1 ? c.green : c.red, tfn1 ? "✓" : "✗", c.reset,
                 tfn2 ? c.green : c.red, tfn2 ? "✓" : "✗", c.reset,
                 lgec ? c.green : c.red, lgec ? "✓" : "✗", c.reset,
-                lowApp ? c.green : c.dim, lowApp ? "已应用" : "未应用", c.reset);
+                lowApp ? c.green : c.dim, lowApp ? "已启用" : "未启用", c.reset);
     std::printf("电源与事件   : AC 电源 %s%s%s  |  快捷键计数 %s%u%s\n",
                 ac ? c.cyan : c.yellow, ac ? "已接入 (AC)" : "电池 (DC)", c.reset,
                 c.bold, st.hotkeyCount, c.reset);
@@ -1259,7 +1259,7 @@ int runHotkeyF1(const LGFanCliCommand &cmd) {
                     expectedArmed ? "已注册监听 ✓" : "未拦截 F1",
                     c.reset);
     } else if (driverConnected) {
-        std::printf("  EC 0x73 FNLK: 驱动已加载但未返回 v3 诊断 (请升级至 LGGramFan v0.3.2)\n");
+        std::printf("  EC 0x73 FNLK: 驱动已加载但未返回 v3 诊断 (请升级至 LGGramFan v0.3.3)\n");
     } else {
         std::printf("  EC 0x73 FNLK: 驱动未加载 (在 auto 模式下将待驱动连接后自动检测)\n");
     }
@@ -1273,17 +1273,17 @@ void printHelp() {
     std::printf(
         "lgfan v%s — LG gram Style 16 双维度性能 (RAPL) 与冷却控制命令行工具\n"
         "\n"
-        "硬件快捷键 (v0.3.2):\n"
+        "硬件快捷键 (v0.3.3):\n"
         "  Fn+F1                 循环切换性能模式 (节能 -> 标准 -> 高性能)，自动恢复对应记忆冷却档\n"
-        "  Fn+Shift+F1           独立循环切换当前性能档的冷却模式 (无声[400MHz] -> 低噪 -> 标准 -> 高性能) 并持久化记忆\n"
+        "  Fn+Shift+F1           独立循环切换当前性能档的冷却模式 (无声[停转] -> 低噪[400MHz] -> 标准 -> 高性能) 并持久化记忆\n"
         "\n"
         "用法 (Usage):\n"
         "  lgfan [status] [--json]                            查看性能档、RAPL PL1/PL2、冷却档、记忆映射与温度\n"
         "  lgfan perf <eco|balanced|performance|cycle> [--no-hud] [--json]\n"
         "                                                     切换或循环性能模式 (控制 Intel RAPL PL1/PL2)\n"
-        "  lgfan cool <low|silent|normal|high|cycle> [--for <eco|balanced|performance>] [--no-hud] [--json]\n"
+        "  lgfan cool <silent|low|normal|high|cycle> [--for <eco|balanced|performance>] [--no-hud] [--json]\n"
         "                                                     设置/循环冷却模式，或用 --for 指定某性能档的记忆冷却\n"
-        "  lgfan <low|silent|normal|high|cycle> [--no-hud] [--json]\n"
+        "  lgfan <silent|low|normal|high|cycle> [--no-hud] [--json]\n"
         "                                                     快捷别名 (等同于 lgfan cool <...>)\n"
         "  lgfan watch [interval_sec]                         实时刷新监控 (默认 1.0 秒, Ctrl-C 退出)\n"
         "  lgfan diag [--json]                                查看 TFN1 / RPM / Intel RAPL / EC 诊断\n"
@@ -1297,14 +1297,14 @@ void printHelp() {
         "\n"
         "性能模式别名 (Performance Aliases):\n"
         "  eco         | 0 | save | powersave | 节能          节能模式 (默认 PL1 12W / PL2 18W)\n"
-        "  balanced    | 1 | normal | std | 标准              标准模式 (开机默认 PL1 ~28W / PL2 45W)\n"
+        "  balanced    | 1 | normal | std | 标准              标准模式 (开机默认 PL1 ~28W / PL2 43W)\n"
         "  performance | 2 | perf | high | boost | 高性能     高性能模式 (PL1 38W / PL2 56W)\n"
         "\n"
-        "冷却模式别名 (Cooling Aliases, 按硬件真实温控顺序):\n"
-        "  silent | 1 | quiet | 无声                          无声 (DFAN=0x11, EC 硬件锁频 400MHz · 极限静音)\n"
-        "  low    | 3 | 低噪 | 极静                           低噪 (DFAN=0x33, 轻载低噪 · 高载易触 EC 热限)\n"
-        "  normal | 0 | opt | balanced | 标准                 标准 (DFAN=0x00, 流畅平衡 · 开机默认)\n"
-        "  high   | 2 | max | 高性能                          高性能 (DFAN=0x22, 全速散热曲线)\n"
+        "冷却模式别名 (Cooling Aliases, 按 16Z90RS BIOS 真实风扇曲线顺序):\n"
+        "  silent | nonoise | 3 | 无声                        无声 (DFAN=0x33, _FSL=10, 风扇停转零风噪 · 不锁频)\n"
+        "  low    | 1 | 低噪 | 安静                           低噪 (DFAN=0x11, _FSL=30, 低速风扇 · EC 硬件锁频 400MHz)\n"
+        "  normal | 0 | opt | balanced | 标准                 标准 (DFAN=0x00, _FSL=50, 流畅平衡 · 开机默认)\n"
+        "  high   | 2 | max | 高性能                          高性能 (DFAN=0x22, _FSL=70, 全速散热曲线)\n"
         "\n"
         "RPM 来源规格 (rpm-source <spec>):\n"
         "  auto | fst | fspd | frpm | ec16le:<hex> | ec16be:<hex> | ec8x100:<hex> | ec8x50:<hex> | ec8x25:<hex>\n"
@@ -1342,7 +1342,7 @@ int runOsdTest(const LGFanCliCommand &cmd) {
 
     LGGramFanAsyncEvent ev = (cmd.osdChangeKind == kLGFanChangePerformance)
         ? lgFanSampleEventForPerf(cmd.hasExplicitMode ? cmd.targetPerfMode : kLGFanPerfBalanced, trigger)
-        : lgFanSampleEventForCooling(cmd.hasExplicitMode ? cmd.targetMode : kLGFanModeLow, kLGFanPerfBalanced, trigger);
+        : lgFanSampleEventForCooling(cmd.hasExplicitMode ? cmd.targetMode : kLGFanModeNormal, kLGFanPerfBalanced, trigger);
 
     bool usedLiveTelemetry = false;
     LGFanClient client;

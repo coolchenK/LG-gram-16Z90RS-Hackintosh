@@ -7,7 +7,7 @@
 #define KEXT_BUNDLE_ID com.lggram.LGGramFan
 #endif
 #ifndef KEXT_VERSION
-#define KEXT_VERSION "0.3.2"
+#define KEXT_VERSION "0.3.3"
 #endif
 
 extern kern_return_t _start(kmod_info_t *ki, void *data);

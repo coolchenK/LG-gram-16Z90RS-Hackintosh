@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// LGGramFan.hpp — Kernel driver & IOUserClient declarations for LG gram 16Z90RS (v0.3.0 / API v3).
+// LGGramFan.hpp — Kernel driver & IOUserClient declarations for LG gram 16Z90RS (v0.3.3 / API v3).
 
 #ifndef LG_GRAM_FAN_HPP
 #define LG_GRAM_FAN_HPP
@@ -158,11 +158,11 @@ private:
     uint32_t changeSeq_         {0u};
     uint32_t triggerSource_     {kLGFanTriggerBoot};
 
-    // v0.3.0 Performance mode, per-perf remembered cooling map, and RAPL state
+    // v0.3.3 Performance mode, per-perf remembered cooling map, and RAPL state
     uint32_t perfMode_          {kLGFanPerfBalanced};
     uint32_t lastChangeKind_    {kLGFanChangeCooling};
     uint32_t coolingForPerf_[kLGFanPerfCount] {
-        kLGFanModeLow, kLGFanModeNormal, kLGFanModeHigh
+        kLGFanModeSilent, kLGFanModeNormal, kLGFanModeHigh
     };
 
     uint32_t raplPowerUnitShift_ {3u};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // LGGramFan.cpp — LG gram 16Z90RS ACPI fan controller, Intel RAPL performance modes,
-// hotkey listener (Fn+F1 / Fn+Shift+F1), and VirtualSMC plugin (v0.3.2 / API v3).
+// hotkey listener (Fn+F1 / Fn+Shift+F1), and VirtualSMC plugin (v0.3.3 / API v3).
 
 #include "LGGramFan.hpp"
 
@@ -23,7 +23,7 @@
 #define PRODUCT_NAME LGGramFan
 #endif
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.3.2
+#define MODULE_VERSION 0.3.3
 #endif
 
 // Satisfy Lilu kern_util.hpp extern debug globals locally
@@ -181,7 +181,7 @@ bool LGGramFan::start(IOService *provider) {
         return false;
     }
 
-    // Boot defaults: perfMode = Balanced (1), coolingForPerf = { Low, Low, High }
+    // Boot defaults: perfMode = Balanced (1), coolingForPerf = { Silent(0x33), Normal(0x00), High(0x22) }
     perfMode_ = kLGFanPerfBalanced;
     uint32_t bootArgPerf = kLGFanPerfBalanced;
     if (PE_parse_boot_argn("lgperfmode", &bootArgPerf, sizeof(bootArgPerf))) {
@@ -899,8 +899,8 @@ void LGGramFan::refreshTelemetryLocked() {
     if (evaluateEcrx(kLGFanEcRegDfan, val) == kIOReturnSuccess) {
         dfanRaw_    = val;
         actualMode_ = lgGramFanDfanToMode(dfanRaw_, acPresent_);
-        lowApplied_ = (actualMode_ == kLGFanModeLow &&
-                       dfanRaw_ == lgGramFanModeToDfanByte(kLGFanModeLow));
+        lowApplied_ = (actualMode_ == kLGFanModeSilent &&
+                       dfanRaw_ == lgGramFanModeToDfanByte(kLGFanModeSilent));
     }
     if (evaluateEcrx(kLGFanEcRegTmp1, val) == kIOReturnSuccess) {
         ecTmp1C_ = lgGramFanDecodeEcTemp(val);

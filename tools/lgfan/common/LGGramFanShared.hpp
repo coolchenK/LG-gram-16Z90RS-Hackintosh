@@ -5,21 +5,22 @@
 
 #define LGGRAM_FAN_SERVICE_NAME     "LGGramFan"
 #define LGGRAM_FAN_BUNDLE_ID        "com.lggram.LGGramFan"
-#define LGGRAM_FAN_VERSION_STR      "0.3.2"
+#define LGGRAM_FAN_VERSION_STR      "0.3.3"
 #define LGGRAM_FAN_API_VERSION      3u
 
 enum LGGramFanMode : uint32_t {
-    kLGFanModeNormal  = 0, // EC DFAN 0x00, TFN2._FSL(50) - Boot Default Cooling
-    kLGFanModeSilent  = 1, // EC DFAN 0x11, TFN2._FSL(30) - EC 400MHz Silent Lock
-    kLGFanModeHigh    = 2, // EC DFAN 0x22, TFN2._FSL(70)
-    kLGFanModeLow     = 3, // EC DFAN 0x33, TFN2._FSL(10) - Light-Load Low Noise
+    kLGFanModeNormal  = 0, // EC DFAN 0x00, TFN2._FSL(50) [MODE=3] - Standard Cooling (Boot Default)
+    kLGFanModeLow     = 1, // EC DFAN 0x11, TFN2._FSL(30) [MODE=2] - Low-Noise Fan + EC 400MHz Lock
+    kLGFanModeHigh    = 2, // EC DFAN 0x22, TFN2._FSL(70) [MODE=4] - High-Speed Cooling
+    kLGFanModeSilent  = 3, // EC DFAN 0x33, TFN2._FSL(10) [MODE=1] - Silent / noNoise (Fan Off, Unthrottled)
+    kLGFanModeMax     = 3,
     kLGFanModeUnknown = 0xFFu
 };
 
 enum LGGramPerfMode : uint32_t {
-    kLGFanPerfEco         = 0, // 节能: PL1 12W / PL2 18W  (default cooling: Low)
-    kLGFanPerfBalanced    = 1, // 标准: Boot default ~28W / 45W (default cooling: Low)
-    kLGFanPerfPerformance = 2, // 高性能: PL1 38W / PL2 56W (default cooling: High)
+    kLGFanPerfEco         = 0, // 节能: PL1 12W / PL2 18W  (default cooling: Silent / 0x33)
+    kLGFanPerfBalanced    = 1, // 标准: Boot default ~28W / 43W (default cooling: Normal / 0x00)
+    kLGFanPerfPerformance = 2, // 高性能: PL1 38W / PL2 56W (default cooling: High / 0x22)
     kLGFanPerfCount       = 3,
     kLGFanPerfUnknown     = 0xFFu
 };
@@ -177,15 +178,16 @@ enum LGGramFanAsyncArgIndex : uint32_t {
     kLGFanAsyncArgCount   = 4
 };
 
-// True hardware cooling cycle order (v0.3.2):
-//   Silent (1, 0x11, EC 400MHz lock) -> Low (3, 0x33, quiet unthrottled) -> Normal (0, 0x00) -> High (2, 0x22) -> Silent (1)
+// True 16Z90RS BIOS hardware cooling cycle order (v0.3.3, SSDT-5 TFN2._FSL MODE 1..4):
+//   Silent (3, 0x33, _FSL=10, Fan Off / noNoise) -> Low (1, 0x11, _FSL=30, Low Fan + EC 400MHz lock)
+//   -> Normal (0, 0x00, _FSL=50, Boot Default) -> High (2, 0x22, _FSL=70) -> Silent (3)
 static inline uint32_t lgGramFanNextMode(uint32_t current) {
     switch (current) {
         case kLGFanModeSilent: return kLGFanModeLow;
         case kLGFanModeLow:    return kLGFanModeNormal;
         case kLGFanModeNormal: return kLGFanModeHigh;
         case kLGFanModeHigh:   return kLGFanModeSilent;
-        default:               return kLGFanModeLow;
+        default:               return kLGFanModeNormal;
     }
 }
 
@@ -199,12 +201,12 @@ static inline uint32_t lgGramPerfNextMode(uint32_t current) {
     }
 }
 
-// Default remembered cooling mode for each performance mode (v0.3.2):
-// Balanced boots with Normal (0x00) to avoid EC TMOD=0x03 thermal throttling under sustained load;
-// Eco defaults to Low (0x33), Performance defaults to High (0x22).
+// Default remembered cooling mode for each performance mode (v0.3.3):
+// Eco (12W/18W) defaults to Silent (0x33, fan off & unthrottled);
+// Balanced (28W/43W) boots with Normal (0x00); Performance (38W/56W) defaults to High (0x22).
 static inline uint32_t lgGramDefaultCoolingForPerf(uint32_t perfMode) {
     switch (perfMode) {
-        case kLGFanPerfEco:         return kLGFanModeLow;
+        case kLGFanPerfEco:         return kLGFanModeSilent;
         case kLGFanPerfBalanced:    return kLGFanModeNormal;
         case kLGFanPerfPerformance: return kLGFanModeHigh;
         default:                    return kLGFanModeNormal;
@@ -224,10 +226,10 @@ static inline uint32_t lgGramPackCoolingMap(uint32_t coolEco,
 
 static inline uint32_t lgGramUnpackCoolingForPerf(uint32_t packed, uint32_t perfMode) {
     if (perfMode >= kLGFanPerfCount) {
-        return kLGFanModeLow;
+        return kLGFanModeNormal;
     }
     const uint32_t val = (packed >> (perfMode * 8u)) & 0xFFu;
-    return (val <= kLGFanModeLow) ? val : lgGramDefaultCoolingForPerf(perfMode);
+    return (val <= kLGFanModeMax) ? val : lgGramDefaultCoolingForPerf(perfMode);
 }
 
 static inline uint32_t lgGramUnpackPl2Watts(uint32_t packed) {
@@ -237,27 +239,27 @@ static inline uint32_t lgGramUnpackPl2Watts(uint32_t packed) {
 // Primary non-hysteresis TFN2._FSL level for each cooling mode (SSDT-5:1293-1343)
 static inline uint32_t lgGramFanModeToFslLevel(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return 0x0Au; // 10 -> DFAN 0x33
-        case kLGFanModeSilent: return 0x1Eu; // 30 -> DFAN 0x11
-        case kLGFanModeNormal: return 0x32u; // 50 -> DFAN 0x00
-        case kLGFanModeHigh:   return 0x46u; // 70 -> DFAN 0x22
-        default:               return 0x0Au;
+        case kLGFanModeSilent: return 0x0Au; // 10 -> MODE=1, DFAN 0x33 (noNoise / Fan Off)
+        case kLGFanModeLow:    return 0x1Eu; // 30 -> MODE=2, DFAN 0x11 (Low Fan + EC 400MHz)
+        case kLGFanModeNormal: return 0x32u; // 50 -> MODE=3, DFAN 0x00 (Normal)
+        case kLGFanModeHigh:   return 0x46u; // 70 -> MODE=4, DFAN 0x22 (High)
+        default:               return 0x32u;
     }
 }
 
 static inline uint32_t lgGramFanModeToDfanByte(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeLow:    return 0x33u;
-        case kLGFanModeSilent: return 0x11u;
+        case kLGFanModeSilent: return 0x33u;
+        case kLGFanModeLow:    return 0x11u;
         case kLGFanModeNormal: return 0x00u;
         case kLGFanModeHigh:   return 0x22u;
-        default:               return 0x33u;
+        default:               return 0x00u;
     }
 }
 
 static inline uint32_t lgGramFanDfanToMode(uint32_t dfanByte, bool acPresent) {
     uint32_t nibble = acPresent ? ((dfanByte >> 4) & 0x03u) : (dfanByte & 0x03u);
-    return (nibble <= 3u) ? nibble : kLGFanModeUnknown;
+    return (nibble <= kLGFanModeMax) ? nibble : kLGFanModeUnknown;
 }
 
 #endif /* LG_GRAM_FAN_SHARED_HPP */
