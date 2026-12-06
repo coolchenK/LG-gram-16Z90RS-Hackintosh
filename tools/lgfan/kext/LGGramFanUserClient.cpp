@@ -108,7 +108,7 @@ IOReturn LGGramFanUserClient::externalMethod(uint32_t selector,
                 return kIOReturnBadArgument;
             }
             const uint64_t mode64 = args->scalarInput[0];
-            if (mode64 > static_cast<uint64_t>(kLGFanModeLow)) {
+            if (mode64 > static_cast<uint64_t>(kLGFanModeMax)) {
                 return kIOReturnBadArgument;
             }
             const uint32_t mode = static_cast<uint32_t>(mode64);
@@ -309,7 +309,7 @@ IOReturn LGGramFanUserClient::externalMethod(uint32_t selector,
             const uint64_t perf64 = args->scalarInput[0];
             const uint64_t cool64 = args->scalarInput[1];
             if (perf64 >= static_cast<uint64_t>(kLGFanPerfCount) ||
-                cool64 > static_cast<uint64_t>(kLGFanModeLow)) {
+                cool64 > static_cast<uint64_t>(kLGFanModeMax)) {
                 return kIOReturnBadArgument;
             }
             const bool applyIfCurrent =

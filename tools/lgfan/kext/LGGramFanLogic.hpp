@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// LGGramFanLogic.hpp — Pure-integer, host-testable logic for LGGramFan.kext (v0.3.0 / API v3).
+// LGGramFanLogic.hpp — Pure-integer, host-testable logic for LGGramFan.kext (v0.3.3 / API v3).
 
 #ifndef LG_GRAM_FAN_LOGIC_HPP
 #define LG_GRAM_FAN_LOGIC_HPP
@@ -413,7 +413,7 @@ static inline int32_t lgGramFanDecodeEcTemp(uint32_t rawByte) {
 }
 
 static inline bool lgGramFanIsValidMode(uint32_t mode) {
-    return mode <= kLGFanModeLow;
+    return mode <= kLGFanModeMax;
 }
 
 static inline bool lgGramFanIsValidPerfMode(uint32_t perfMode) {

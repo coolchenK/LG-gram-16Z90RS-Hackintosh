@@ -621,7 +621,7 @@
 				<key>BundlePath</key>
 				<string>LGGramFan.kext</string>
 				<key>Comment</key>
-				<string>LG gram 16Z90RS v0.3.2 - RAPL Perf (Fn+F1) + EC Cooling (Fn+Shift+F1, default Normal) + VirtualSMC Fan</string>
+				<string>LG gram 16Z90RS v0.3.3 - RAPL Perf (Fn+F1) + EC Cooling (Fn+Shift+F1, default Normal) + VirtualSMC Fan</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>

@@ -49,7 +49,7 @@ struct LGGramFanAsyncEvent {
 };
 
 static inline bool lgFanIsValidMode(uint32_t mode) {
-    return mode <= kLGFanModeLow;
+    return mode <= kLGFanModeMax;
 }
 
 static inline bool lgFanIsValidPerfMode(uint32_t perfMode) {
@@ -209,12 +209,14 @@ static inline bool lgFanParseMode(const char *raw, uint32_t &outMode) {
         return false;
     }
     std::string s = lgFanLowerAscii(raw);
-    if (s == "low" || s == "3" || s == "ultralow" || s == "ultra-low" || s == "低噪" || s == "极静") {
-        outMode = kLGFanModeLow;
+    if (s == "silent" || s == "nonoise" || s == "no-noise" || s == "fanless" ||
+        s == "quiet" || s == "ultralow" || s == "ultra-low" || s == "3" ||
+        s == "无声" || s == "无噪音" || s == "静音" || s == "极静") {
+        outMode = kLGFanModeSilent;
         return true;
     }
-    if (s == "silent" || s == "quiet" || s == "1" || s == "无声" || s == "安静" || s == "静音") {
-        outMode = kLGFanModeSilent;
+    if (s == "low" || s == "1" || s == "低噪" || s == "安静") {
+        outMode = kLGFanModeLow;
         return true;
     }
     if (s == "normal" || s == "opt" || s == "optimal" || s == "balanced" || s == "0" || s == "标准") {
@@ -535,8 +537,8 @@ static inline const char *lgFanModeShortEn(uint32_t mode) {
 
 static inline const char *lgFanModeDisplayZhEn(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeSilent: return "无声 (Silent · EC锁400MHz)";
-        case kLGFanModeLow:    return "低噪 (Low)";
+        case kLGFanModeSilent: return "无声 (Silent · 风扇停转)";
+        case kLGFanModeLow:    return "低噪 (Low · EC锁400MHz)";
         case kLGFanModeNormal: return "标准 (Normal)";
         case kLGFanModeHigh:   return "高性能 (High)";
         default:               return "未知 (Unknown)";
@@ -555,8 +557,8 @@ static inline const char *lgFanModeTitleZh(uint32_t mode) {
 
 static inline const char *lgFanModeBadgeEn(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeSilent: return "SILENT · 400MHz";
-        case kLGFanModeLow:    return "LOW";
+        case kLGFanModeSilent: return "SILENT · NO NOISE";
+        case kLGFanModeLow:    return "LOW · 400MHz";
         case kLGFanModeNormal: return "NORMAL";
         case kLGFanModeHigh:   return "HIGH";
         default:               return "UNKNOWN";
@@ -565,8 +567,8 @@ static inline const char *lgFanModeBadgeEn(uint32_t mode) {
 
 static inline const char *lgFanModeSubtitleZh(uint32_t mode) {
     switch (mode) {
-        case kLGFanModeSilent: return "EC 硬件锁频 400MHz · 极限无声";
-        case kLGFanModeLow:    return "轻载低噪 · 持续高载易触 EC 热限";
+        case kLGFanModeSilent: return "风扇停转零风噪 · 不锁频（高载留意温度）";
+        case kLGFanModeLow:    return "低速风扇 · EC 硬件锁频 400MHz";
         case kLGFanModeNormal: return "标准温控 · 流畅平衡（开机默认）";
         case kLGFanModeHigh:   return "全速散热 · 重载性能释放";
         default:               return "冷却状态同步中";
@@ -730,7 +732,7 @@ static inline LGGramFanAsyncEvent lgFanSampleEventForCooling(uint32_t coolMode,
                                                              uint32_t perfMode,
                                                              uint32_t trigger) {
     LGGramFanAsyncEvent ev{};
-    ev.coolingMode   = lgFanIsValidMode(coolMode) ? coolMode : kLGFanModeLow;
+    ev.coolingMode   = lgFanIsValidMode(coolMode) ? coolMode : kLGFanModeNormal;
     ev.perfMode      = lgFanIsValidPerfMode(perfMode) ? perfMode : kLGFanPerfBalanced;
     ev.changeKind    = kLGFanChangeCooling;
     ev.pl1Watts      = lgFanSamplePl1WattsForPerf(ev.perfMode);
@@ -745,17 +747,17 @@ static inline LGGramFanAsyncEvent lgFanSampleEventForCooling(uint32_t coolMode,
     ev.changeSeq     = 1u;
 
     switch (ev.coolingMode) {
-        case kLGFanModeLow:
-            ev.fanRpm      = 0u;
-            ev.cpuPkgTempC = 39;
-            ev.ecTmp1C     = 32;
-            ev.ecTmp2C     = 30;
-            break;
         case kLGFanModeSilent:
             ev.fanRpm      = 0u;
             ev.cpuPkgTempC = 45;
             ev.ecTmp1C     = 35;
             ev.ecTmp2C     = 32;
+            break;
+        case kLGFanModeLow:
+            ev.fanRpm      = 0u;
+            ev.cpuPkgTempC = 39;
+            ev.ecTmp1C     = 32;
+            ev.ecTmp2C     = 30;
             break;
         case kLGFanModeNormal:
             ev.fanRpm      = 0u;

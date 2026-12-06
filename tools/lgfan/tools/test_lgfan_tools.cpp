@@ -22,7 +22,7 @@ static int gTestsRun = 0;
     } while (0)
 
 static int testSharedContractV3() {
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.2") == 0);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.3") == 0);
     CHECK(LGGRAM_FAN_API_VERSION == 3u);
     CHECK(sizeof(LGGramFanStatus) == 80);
     CHECK(sizeof(LGGramFanDiag) == 96);
@@ -52,13 +52,13 @@ static int testSharedContractV3() {
     CHECK(offsetof(LGGramFanDiag, mmio59A0Boot) == 80);
     CHECK(offsetof(LGGramFanDiag, mmio59A0Current) == 88);
 
-    // True hardware cooling cycle order (v0.3.2):
-    //   Silent (1, 0x11, 400MHz) -> Low (3, 0x33) -> Normal (0, 0x00) -> High (2, 0x22) -> Silent (1)
+    // True 16Z90RS BIOS hardware cooling cycle order (v0.3.3, SSDT-5 TFN2._FSL MODE 1..4):
+    //   Silent (3, 0x33, Fan Off) -> Low (1, 0x11, 400MHz) -> Normal (0, 0x00) -> High (2, 0x22) -> Silent (3)
     CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeLow);
     CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeNormal);
     CHECK(lgGramFanNextMode(kLGFanModeNormal) == kLGFanModeHigh);
     CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeSilent);
-    CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeLow);
+    CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeNormal);
 
     // Performance cycle order: Eco (0) -> Balanced (1) -> Performance (2) -> Eco (0)
     CHECK(lgGramPerfNextMode(kLGFanPerfEco) == kLGFanPerfBalanced);
@@ -66,25 +66,30 @@ static int testSharedContractV3() {
     CHECK(lgGramPerfNextMode(kLGFanPerfPerformance) == kLGFanPerfEco);
     CHECK(lgGramPerfNextMode(kLGFanPerfUnknown) == kLGFanPerfBalanced);
 
-    // Default cooling per perf mode (v0.3.2: Balanced defaults to Normal)
-    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfEco) == kLGFanModeLow);
+    // Default cooling per perf mode (v0.3.3: Eco -> Silent 0x33, Balanced -> Normal 0x00, Perf -> High 0x22)
+    CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfEco) == kLGFanModeSilent);
     CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfBalanced) == kLGFanModeNormal);
     CHECK(lgGramDefaultCoolingForPerf(kLGFanPerfPerformance) == kLGFanModeHigh);
 
     // Cooling map + PL2 packing/unpacking
-    uint32_t packed = lgGramPackCoolingMap(kLGFanModeLow, kLGFanModeSilent, kLGFanModeHigh, 45u);
-    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfEco) == kLGFanModeLow);
-    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfBalanced) == kLGFanModeSilent);
+    uint32_t packed = lgGramPackCoolingMap(kLGFanModeSilent, kLGFanModeLow, kLGFanModeHigh, 45u);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfEco) == kLGFanModeSilent);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfBalanced) == kLGFanModeLow);
     CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfPerformance) == kLGFanModeHigh);
     CHECK(lgGramUnpackPl2Watts(packed) == 45u);
 
-    // DFAN nibble decoding
-    CHECK(lgGramFanDfanToMode(0x33u, true) == kLGFanModeLow);
-    CHECK(lgGramFanDfanToMode(0x11u, true) == kLGFanModeSilent);
+    // DFAN nibble decoding (0=Normal, 1=Low/400MHz, 2=High, 3=Silent/Fan Off)
+    CHECK(lgGramFanDfanToMode(0x33u, true) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x11u, true) == kLGFanModeLow);
     CHECK(lgGramFanDfanToMode(0x00u, true) == kLGFanModeNormal);
     CHECK(lgGramFanDfanToMode(0x22u, false) == kLGFanModeHigh);
-    CHECK(lgGramFanDfanToMode(0x31u, true) == kLGFanModeLow);
-    CHECK(lgGramFanDfanToMode(0x31u, false) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x31u, true) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x31u, false) == kLGFanModeLow);
+    CHECK(lgFanIsValidMode(kLGFanModeNormal));
+    CHECK(lgFanIsValidMode(kLGFanModeLow));
+    CHECK(lgFanIsValidMode(kLGFanModeHigh));
+    CHECK(lgFanIsValidMode(kLGFanModeSilent));
+    CHECK(!lgFanIsValidMode(4u));
     return 0;
 }
 
@@ -314,14 +319,16 @@ static int testRpmSourceSpecParsing() {
 
 static int testModeAndTriggerAliases() {
     uint32_t m = kLGFanModeUnknown;
-    CHECK(lgFanParseMode("low", m) && m == kLGFanModeLow);
-    CHECK(lgFanParseMode("3", m) && m == kLGFanModeLow);
-    CHECK(lgFanParseMode("低噪", m) && m == kLGFanModeLow);
-    CHECK(lgFanParseMode("极静", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("silent", m) && m == kLGFanModeSilent);
+    CHECK(lgFanParseMode("nonoise", m) && m == kLGFanModeSilent);
     CHECK(lgFanParseMode("quiet", m) && m == kLGFanModeSilent);
+    CHECK(lgFanParseMode("3", m) && m == kLGFanModeSilent);
     CHECK(lgFanParseMode("无声", m) && m == kLGFanModeSilent);
-    CHECK(lgFanParseMode("安静", m) && m == kLGFanModeSilent);
+    CHECK(lgFanParseMode("极静", m) && m == kLGFanModeSilent);
+    CHECK(lgFanParseMode("low", m) && m == kLGFanModeLow);
+    CHECK(lgFanParseMode("1", m) && m == kLGFanModeLow);
+    CHECK(lgFanParseMode("低噪", m) && m == kLGFanModeLow);
+    CHECK(lgFanParseMode("安静", m) && m == kLGFanModeLow);
     CHECK(lgFanParseMode("normal", m) && m == kLGFanModeNormal);
     CHECK(lgFanParseMode("opt", m) && m == kLGFanModeNormal);
     CHECK(lgFanParseMode("high", m) && m == kLGFanModeHigh);
@@ -466,9 +473,9 @@ static int testCliParsingV3() {
 }
 
 static int testDisplayMetadataAndOptionA() {
-    // Cooling badges (v0.3.2: true hardware order Silent[400MHz] -> Low -> Normal -> High)
-    CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeSilent), "SILENT · 400MHz") == 0);
-    CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeLow), "LOW") == 0);
+    // Cooling badges (v0.3.3: true 16Z90RS BIOS order Silent[0x33] -> Low[0x11, 400MHz] -> Normal -> High)
+    CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeSilent), "SILENT · NO NOISE") == 0);
+    CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeLow), "LOW · 400MHz") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeNormal), "NORMAL") == 0);
     CHECK(std::strcmp(lgFanModeBadgeEn(kLGFanModeHigh), "HIGH") == 0);
 
@@ -514,6 +521,6 @@ int main() {
     if (testCliParsingV3() != 0) return 1;
     if (testDisplayMetadataAndOptionA() != 0) return 1;
 
-    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.2 ASan/UBSan)\n", gTestsRun);
+    std::printf("PASS: %d assertions passed in test_lgfan_tools (v0.3.3 ASan/UBSan)\n", gTestsRun);
     return 0;
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// test_lggramfan.cpp — Host ASan/UBSan unit tests for LGGramFan.kext v0.3.0 pure logic.
+// test_lggramfan.cpp — Host ASan/UBSan unit tests for LGGramFan.kext v0.3.3 pure logic.
 
 #include <atomic>
 #include <cassert>
@@ -54,19 +54,19 @@ static int testSharedLayoutAndModes() {
     CHECK(sizeof(LGGramFanStatus) == 80);
     CHECK(sizeof(LGGramFanDiag) == 96);
     CHECK(LGGRAM_FAN_API_VERSION == 3u);
-    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.2") == 0);
+    CHECK(std::strcmp(LGGRAM_FAN_VERSION_STR, "0.3.3") == 0);
     CHECK(kLGFanCmdCount == 11u);
     CHECK(kLGFanPerfCount == 3u);
     CHECK(kLGFanRpmSourceCount == 7u);
 
-    // True hardware cooling cycle order (v0.3.2):
-    //   Silent(1, 0x11, 400MHz) -> Low(3, 0x33) -> Normal(0, 0x00) -> High(2, 0x22) -> Silent(1)
+    // True 16Z90RS BIOS hardware cooling cycle order (v0.3.3, TFN2._FSL MODE 1..4):
+    //   Silent(3, 0x33, Fan Off) -> Low(1, 0x11, 400MHz) -> Normal(0, 0x00) -> High(2, 0x22) -> Silent(3)
     CHECK(lgGramFanNextMode(kLGFanModeSilent) == kLGFanModeLow);
     CHECK(lgGramFanNextMode(kLGFanModeLow) == kLGFanModeNormal);
     CHECK(lgGramFanNextMode(kLGFanModeNormal) == kLGFanModeHigh);
     CHECK(lgGramFanNextMode(kLGFanModeHigh) == kLGFanModeSilent);
-    CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeLow);
-    CHECK(lgGramFanNextMode(42u) == kLGFanModeLow);
+    CHECK(lgGramFanNextMode(kLGFanModeUnknown) == kLGFanModeNormal);
+    CHECK(lgGramFanNextMode(42u) == kLGFanModeNormal);
 
     // Performance cycle order: Eco(0) -> Balanced(1) -> Performance(2) -> Eco(0)
     CHECK(lgGramPerfNextMode(kLGFanPerfEco) == kLGFanPerfBalanced);
@@ -98,28 +98,28 @@ static int testSharedLayoutAndModes() {
     CHECK(!lgGramFanIsHotkeyTrigger(kLGFanTriggerOther));
 
     // _FSL levels (SSDT-5 primary non-hysteresis values)
-    CHECK(lgGramFanModeToFslLevel(kLGFanModeLow) == 10u);
-    CHECK(lgGramFanModeToFslLevel(kLGFanModeSilent) == 30u);
+    CHECK(lgGramFanModeToFslLevel(kLGFanModeSilent) == 10u);
+    CHECK(lgGramFanModeToFslLevel(kLGFanModeLow) == 30u);
     CHECK(lgGramFanModeToFslLevel(kLGFanModeNormal) == 50u);
     CHECK(lgGramFanModeToFslLevel(kLGFanModeHigh) == 70u);
-    CHECK(lgGramFanModeToFslLevel(99u) == 10u);
+    CHECK(lgGramFanModeToFslLevel(99u) == 50u);
 
     // DFAN bytes
-    CHECK(lgGramFanModeToDfanByte(kLGFanModeLow) == 0x33u);
-    CHECK(lgGramFanModeToDfanByte(kLGFanModeSilent) == 0x11u);
+    CHECK(lgGramFanModeToDfanByte(kLGFanModeSilent) == 0x33u);
+    CHECK(lgGramFanModeToDfanByte(kLGFanModeLow) == 0x11u);
     CHECK(lgGramFanModeToDfanByte(kLGFanModeNormal) == 0x00u);
     CHECK(lgGramFanModeToDfanByte(kLGFanModeHigh) == 0x22u);
-    CHECK(lgGramFanModeToDfanByte(99u) == 0x33u);
+    CHECK(lgGramFanModeToDfanByte(99u) == 0x00u);
 
     // DFAN decoding on AC (high nibble) and battery (low nibble)
-    CHECK(lgGramFanDfanToMode(0x33u, true) == kLGFanModeLow);
-    CHECK(lgGramFanDfanToMode(0x33u, false) == kLGFanModeLow);
-    CHECK(lgGramFanDfanToMode(0x11u, true) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x33u, true) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x33u, false) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x11u, true) == kLGFanModeLow);
     CHECK(lgGramFanDfanToMode(0x00u, false) == kLGFanModeNormal);
     CHECK(lgGramFanDfanToMode(0x22u, true) == kLGFanModeHigh);
     CHECK(lgGramFanDfanToMode(0x23u, true) == kLGFanModeHigh);
-    CHECK(lgGramFanDfanToMode(0x23u, false) == kLGFanModeLow);
-    CHECK(lgGramFanDfanToMode(0x10u, true) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x23u, false) == kLGFanModeSilent);
+    CHECK(lgGramFanDfanToMode(0x10u, true) == kLGFanModeLow);
     CHECK(lgGramFanDfanToMode(0x10u, false) == kLGFanModeNormal);
 
     gTestsPassed++;
@@ -452,32 +452,32 @@ static int testBootAndWakeEnforceGuard() {
     CHECK(!st.userOverridden);
     CHECK(!st.isWakeEnforce);
 
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x33u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x33u));
     CHECK(st.ticksRemaining == 19u);
-    CHECK(lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
+    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
     CHECK(st.ticksRemaining == 18u);
 
     for (uint32_t i = 0; i < 18u; ++i) {
-        CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x33u));
+        CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x33u));
     }
     CHECK(st.ticksRemaining == 0u);
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
 
     lgGramFanEnforceInitBoot(st);
     lgGramFanEnforceOnUserChange(st);
     CHECK(st.userOverridden && !st.isWakeEnforce && st.ticksRemaining == 0u);
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
 
     lgGramFanEnforceOnWake(st);
     CHECK(st.userOverridden && st.isWakeEnforce && st.ticksRemaining == 6u);
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
-    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x11u));
-    CHECK(lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x11u));
+    CHECK(lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x11u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x11u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x11u));
+    CHECK(lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
     CHECK(st.ticksRemaining == 0u && !st.isWakeEnforce);
-    CHECK(!lgGramFanEnforceTick(st, kLGFanModeSilent, 0x00u));
+    CHECK(!lgGramFanEnforceTick(st, kLGFanModeLow, 0x00u));
 
     lgGramFanEnforceOnWake(st);
     lgGramFanEnforceOnUserChange(st);
@@ -583,19 +583,19 @@ static int testRaplDecodeEncodeAndTargets() {
 }
 
 static int testPerPerfCoolingMemory() {
-    // Default remembered cooling map: Eco=Low(3), Balanced=Normal(0), Performance=High(2)
+    // Default remembered cooling map: Eco=Silent(3, 0x33), Balanced=Normal(0, 0x00), Performance=High(2, 0x22)
     uint32_t map[kLGFanPerfCount] = {
         lgGramDefaultCoolingForPerf(kLGFanPerfEco),
         lgGramDefaultCoolingForPerf(kLGFanPerfBalanced),
         lgGramDefaultCoolingForPerf(kLGFanPerfPerformance),
     };
-    CHECK(map[kLGFanPerfEco]         == kLGFanModeLow);
+    CHECK(map[kLGFanPerfEco]         == kLGFanModeSilent);
     CHECK(map[kLGFanPerfBalanced]    == kLGFanModeNormal);
     CHECK(map[kLGFanPerfPerformance] == kLGFanModeHigh);
 
-    // Simulate user in Balanced setting Silent cooling, switching to Performance -> Eco -> Balanced
+    // Simulate user in Balanced setting Low cooling, switching to Performance -> Eco -> Balanced
     uint32_t curPerf = kLGFanPerfBalanced;
-    map[curPerf] = kLGFanModeSilent; // Balanced -> Silent
+    map[curPerf] = kLGFanModeLow; // Balanced -> Low
 
     curPerf = lgGramPerfNextMode(curPerf); // -> Performance
     CHECK(curPerf == kLGFanPerfPerformance);
@@ -603,16 +603,16 @@ static int testPerPerfCoolingMemory() {
 
     curPerf = lgGramPerfNextMode(curPerf); // -> Eco
     CHECK(curPerf == kLGFanPerfEco);
-    CHECK(map[curPerf] == kLGFanModeLow);
+    CHECK(map[curPerf] == kLGFanModeSilent);
 
     curPerf = lgGramPerfNextMode(curPerf); // -> Balanced
     CHECK(curPerf == kLGFanPerfBalanced);
-    CHECK(map[curPerf] == kLGFanModeSilent); // Automatically recovered!
+    CHECK(map[curPerf] == kLGFanModeLow); // Automatically recovered!
 
     // Pack & unpack with PL2 watts (clamped to 255)
     const uint32_t packed = lgGramPackCoolingMap(map[0], map[1], map[2], 56u);
-    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfEco)         == kLGFanModeLow);
-    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfBalanced)    == kLGFanModeSilent);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfEco)         == kLGFanModeSilent);
+    CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfBalanced)    == kLGFanModeLow);
     CHECK(lgGramUnpackCoolingForPerf(packed, kLGFanPerfPerformance) == kLGFanModeHigh);
     CHECK(lgGramUnpackPl2Watts(packed) == 56u);
 
