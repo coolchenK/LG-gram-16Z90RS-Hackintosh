@@ -342,7 +342,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 ## 🩹 本仓库的修复补丁
 
 ### 上游贡献
-本机排查出的通用 Display 13 / TGL / S0ix 修复均已基于上游最新版本（WhateverXe 0.8.7 `9092eb4` 与 S0ixStandby 0.6.19）整理为干净分支、补齐单元测试并提交给上游：
+本机排查出的通用 Display 13 / TGL / S0ix / 触控板 / Wi-Fi 修复均已基于各上游最新分支整理为干净提交、通过 CI / 实机测试并回馈给上游：
 
 | 上游仓库 | PR / Issue | 对应分支与修复内容 |
 |---|---|---|
@@ -350,6 +350,9 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | [#298](https://github.com/b00t0x/WhateverXe/issues/298) | [`fix/tgl-ccs0-forcewake-underflow`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/tgl-ccs0-forcewake-underflow)：修复 `gatherKeyRingData(CCS0)` 的 SafeForceWake domain-4 引用计数下溢 |
 | [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) | [#299](https://github.com/b00t0x/WhateverXe/issues/299)（关联 [#286](https://github.com/b00t0x/WhateverXe/issues/286)） | [`fix/display13-s0ix-sleep-wells-and-dbuf`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/display13-s0ix-sleep-wells-and-dbuf) 与 [`fix/tgl-csb-s0ix-wake`](https://github.com/coolchenK/WhateverXe/compare/main...coolchenK:WhateverXe:fix/tgl-csb-s0ix-wake)：Display 13 S0ix 睡眠电源域释放 / DC9 恢复 / 唤醒双 Slice 零竖条，以及 TGL CSB12 唤醒延迟重置 |
 | [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | [PR #23](https://github.com/labrouss/S0ixStandby/pull/23) | Realtek RTS522A 读卡器芯片级断电（`-s0ixrtsxpm`） |
+| [VoodooI2C/VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) | [PR #600](https://github.com/VoodooI2C/VoodooI2C/pull/600) | `VoodooI2CNativeEngine` 按 `ContactID` 全槽位追踪与抬手重锚、无压感点击免误触 Force Click / `Thumb`、静止超短轻触补帧及 `start()` 注册竞态修复 |
+| [VoodooI2C/VoodooI2CHID](https://github.com/VoodooI2C/VoodooI2CHID) | [PR #87](https://github.com/VoodooI2C/VoodooI2CHID/pull/87) | `getInputReport`/`getReport` I2C 错误安全保护、无阻塞自适应轮询 + FIFO 连读排空、`ContactCount=0` 重置、打字防误触保抬手包与非触控板报告过滤 |
+| [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) | [#147](https://github.com/retropineaple/ForbiddenItlwm/issues/147) · [#148](https://github.com/retropineaple/ForbiddenItlwm/issues/148) · [#149](https://github.com/retropineaple/ForbiddenItlwm/issues/149) | AWDL 队列跨固件重启代次污染致 `site 4` 死循环、移除站点/释放 TVQM 前缺失 TID 排空致 `0x0000420b` 断言崩溃，以及 AX211 `MCC_API (source 9)` 45 分钟信道锁定问题报告与修复方案 |
 
 <details>
 <summary><b>展开查看全部 7 项本地补丁与自研驱动技术细节及编译方法</b></summary>
@@ -503,6 +506,8 @@ EFI 中的二进制与补丁组件版权归原作者所有，按各自许可分�
 **Upstream contributions**:
 - WhateverXe: [b00t0x/WhateverXe#297](https://github.com/b00t0x/WhateverXe/issues/297), [#298](https://github.com/b00t0x/WhateverXe/issues/298), [#299](https://github.com/b00t0x/WhateverXe/issues/299) (related to [#286](https://github.com/b00t0x/WhateverXe/issues/286)).
 - S0ixStandby: [labrouss/S0ixStandby#23](https://github.com/labrouss/S0ixStandby/pull/23).
+- VoodooI2C / VoodooI2CHID: [VoodooI2C/VoodooI2C#600](https://github.com/VoodooI2C/VoodooI2C/pull/600), [VoodooI2C/VoodooI2CHID#87](https://github.com/VoodooI2C/VoodooI2CHID/pull/87).
+- ForbiddenItlwm: [retropineaple/ForbiddenItlwm#147](https://github.com/retropineaple/ForbiddenItlwm/issues/147), [#148](https://github.com/retropineaple/ForbiddenItlwm/issues/148), [#149](https://github.com/retropineaple/ForbiddenItlwm/issues/149).
 
 **Known issues / caveats**:
 - **ForbiddenItlwm / BTLEAdvFixup**: AX211 is Wi-Fi 6E hardware (connects single-link `802.11ax` to Wi-Fi 7 MLO WPA3 routers; no 802.11be multi-link concurrency). Remove `-btleadv` and `-btleadvnodupfilter` from `boot-args` before macOS updates; standard Intel LAR learns your country code automatically from the router (`itlwm_cc=` is intentionally ignored in `fix1` to avoid AX211 firmware's `MCC_API` test-mode lockout; add `-itlawdloff` + remove `-btleadv`/`-btleadvnodupfilter` to disable AirDrop).
