@@ -23,7 +23,7 @@ objs=()
 while IFS= read -r -d '' f; do
   o="$B/obj/$(basename "$f" .cpp).o"
   xcrun clang++ "${CF[@]}" -c "$f" -o "$o"; objs+=("$o")
-done < <(find "$H" -name "*.cpp" ! -name "*.orig" -print0)
+done < <(find "$H" -name "*.cpp" ! -name "*.orig" -print0 | sort -z)
 cat > "$B/kmod_info.c" <<'EOF'
 #include <mach/mach_types.h>
 #include <mach/kmod.h>
@@ -34,7 +34,7 @@ __attribute__((visibility("hidden"))) kmod_start_func_t *_realmain = 0;
 __attribute__((visibility("hidden"))) kmod_stop_func_t *_antimain = 0;
 __attribute__((visibility("hidden"))) int _kext_apple_cc = __APPLE_CC__;
 EOF
-xcrun clang -arch x86_64 -mkernel -nostdinc -DKERNEL "-I$SDK/Headers" -c "$B/kmod_info.c" -o "$B/obj/kmod_info.o"
+xcrun clang -arch x86_64 -mkernel -nostdinc -DKERNEL "-I$SDK/Headers" -mmacosx-version-min=10.11 -c "$B/kmod_info.c" -o "$B/obj/kmod_info.o"
 xcrun ld -arch x86_64 -kext -undefined dynamic_lookup -no_fixup_chains -macos_version_min 10.11 \
   -o "$B/VoodooI2CHID" "${objs[@]}" "$B/obj/kmod_info.o" "$SDK/Library/x86_64/libkmod.a"
 echo "built $B/VoodooI2CHID ($(shasum -a 256 "$B/VoodooI2CHID" | cut -c1-16)) from ${#objs[@]} objects"

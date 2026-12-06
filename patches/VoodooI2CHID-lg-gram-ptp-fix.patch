@@ -1,5 +1,5 @@
 diff --git a/VoodooI2CHID/VoodooI2CHIDDevice.cpp b/VoodooI2CHID/VoodooI2CHIDDevice.cpp
-index 9a4edbb..ed84e55 100644
+index 9a4edbb..6c77cd0 100644
 --- a/VoodooI2CHID/VoodooI2CHIDDevice.cpp
 +++ b/VoodooI2CHID/VoodooI2CHIDDevice.cpp
 @@ -27,6 +27,9 @@ bool VoodooI2CHIDDevice::init(OSDictionary* properties) {
@@ -12,44 +12,133 @@ index 9a4edbb..ed84e55 100644
      interrupt_source = NULL;
      ready_for_input = false;
  
-@@ -119,15 +122,35 @@ IOReturn VoodooI2CHIDDevice::getHIDDescriptorAddress() {
+@@ -119,41 +122,77 @@ IOReturn VoodooI2CHIDDevice::getHIDDescriptorAddress() {
      return ret;
  }
  
+-void VoodooI2CHIDDevice::getInputReport() {
+-    IOBufferMemoryDescriptor* buffer;
+-    IOReturn ret;
+-    unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
 +// Local diagnostics, read on demand through the VoodooI2CDiag property (vi2ckick diag).
 +static uint64_t vi2cReads, vi2cOK, vi2cZero, vi2cErr, vi2cBig, vi2cIrq, vi2cIrqBusy;
 +static unsigned vi2cPtpWrites, vi2cLastId;
 +static int vi2cLastSize;
 +static IOReturn vi2cLastErr;
 +
- void VoodooI2CHIDDevice::getInputReport() {
-     IOBufferMemoryDescriptor* buffer;
-     IOReturn ret;
-     unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
++bool VoodooI2CHIDDevice::readOneInputReport() {
++    UInt16 max_len = hid_descriptor.wMaxInputLength;
++    if (!awake || max_len < 3)
++        return false;
  
 -    api->readI2C(report, hid_descriptor.wMaxInputLength);
-+    IOReturn readRet = api->readI2C(report, hid_descriptor.wMaxInputLength);
++    UInt8 stack_buf[128];
++    unsigned char* report = (max_len <= sizeof(stack_buf)) ? stack_buf : (unsigned char*)IOMalloc(max_len);
++    if (!report)
++        return false;
++    bzero(report, max_len);
  
-     int return_size = report[0] | report[1] << 8;
+-    int return_size = report[0] | report[1] << 8;
++    bool got_report = false;
++    IOBufferMemoryDescriptor* buffer = NULL;
++    int return_size = 0;
++    IOReturn ret = kIOReturnSuccess;
++    IOReturn readRet = api->readI2C(report, max_len);
  
+-    if (!return_size) {
+-        // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
+-        command_gate->commandWakeup(&reset_event);
 +    vi2cReads++;
 +    if (readRet != kIOReturnSuccess) {
 +        vi2cErr++;
 +        vi2cLastErr = readRet;
-+    } else if (!return_size) {
+         goto exit;
+     }
+ 
+-    if (!ready_for_input)
++    return_size = report[0] | (report[1] << 8);
++    if (!return_size) {
 +        vi2cZero++;
-+    } else if (return_size > hid_descriptor.wMaxInputLength) {
-+        vi2cBig++;
-+    } else {
-+        vi2cOK++;
-+        vi2cLastSize = return_size;
-+        vi2cLastId = return_size > 2 ? report[2] : 0;
++        command_gate->commandWakeup(&reset_event);
+         goto exit;
 +    }
+ 
+-    if (return_size > hid_descriptor.wMaxInputLength) {
+-        // IOLog("%s: Incomplete report %d/%d\n", getName(), hid_descriptor.wMaxInputLength, return_size);
++    if (return_size < 3 || return_size > max_len) {
++        vi2cBig++;
+         goto exit;
+     }
+ 
+-    buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, return_size);
+-    buffer->writeBytes(0, report + 2, return_size - 2);
++    vi2cOK++;
++    vi2cLastSize = return_size;
++    vi2cLastId = report[2];
+ 
+-    ret = handleReport(buffer, kIOHIDReportTypeInput);
++    if (!ready_for_input)
++        goto exit;
+ 
+-    if (ret != kIOReturnSuccess)
+-        IOLog("%s::%s Error handling input report: 0x%.8x\n", getName(), name, ret);
++    buffer = IOBufferMemoryDescriptor::withBytes(report + 2, return_size - 2, kIODirectionNone);
++    if (!buffer)
++        goto exit;
 +
-     if (!return_size) {
-         // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
-         command_gate->commandWakeup(&reset_event);
-@@ -204,7 +227,9 @@ void VoodooI2CHIDDevice::interruptOccured(OSObject* owner, IOInterruptEventSourc
++    {
++        AbsoluteTime prev_mt = last_multi_touch_event;
++        ret = handleReport(buffer, kIOHIDReportTypeInput);
++        if (ret != kIOReturnSuccess)
++            IOLog("%s::%s Error handling input report: 0x%.8x\n", getName(), name, ret);
++        got_report = (last_multi_touch_event != prev_mt);
++    }
+ 
+     OSSafeReleaseNULL(buffer);
++
+ exit:
+-    IOFree(report, hid_descriptor.wMaxInputLength);
+-    return;
++    if (report != stack_buf)
++        IOFree(report, max_len);
++    return got_report;
++}
++
++void VoodooI2CHIDDevice::getInputReport() {
++    (void)readOneInputReport();
+ }
+ 
+ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options) {
+@@ -167,7 +206,11 @@ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportTy
+     UInt8 report_id = options & 0xFF;
+     UInt8 raw_report_type = (reportType == kIOHIDReportTypeFeature) ? 0x03 : 0x01;
+ 
+-    UInt8* buffer = (UInt8*)IOMalloc(report->getLength()+2);
++    IOByteCount buf_len = report->getLength() + 2;
++    UInt8* buffer = (UInt8*)IOMalloc(buf_len);
++    if (!buffer)
++        return kIOReturnNoMemory;
++    bzero(buffer, buf_len);
+ 
+ 
+     if (report_id >= 0x0F) {
+@@ -190,11 +233,12 @@ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportTy
+ 
+     memcpy(raw_command + length, args, args_len);
+     length += args_len;
+-    ret = api->writeReadI2C(raw_command, length, buffer, report->getLength()+2);
++    ret = api->writeReadI2C(raw_command, length, buffer, buf_len);
+ 
+-    report->writeBytes(0, buffer+2, report->getLength());
++    if (ret == kIOReturnSuccess)
++        report->writeBytes(0, buffer+2, report->getLength());
+ 
+-    IOFree(buffer, report->getLength()+2);
++    IOFree(buffer, buf_len);
+     IOFree(command, 4+args_len);
+ 
+     return ret;
+@@ -204,7 +248,9 @@ void VoodooI2CHIDDevice::interruptOccured(OSObject* owner, IOInterruptEventSourc
      if (!awake)
          return;
  
@@ -60,7 +149,7 @@ index 9a4edbb..ed84e55 100644
  }
  
  VoodooI2CHIDDevice* VoodooI2CHIDDevice::probe(IOService* provider, SInt32* score) {
-@@ -255,6 +280,12 @@ void VoodooI2CHIDDevice::releaseResources() {
+@@ -255,6 +301,12 @@ void VoodooI2CHIDDevice::releaseResources() {
  
      stopInterrupt();
  
@@ -73,7 +162,7 @@ index 9a4edbb..ed84e55 100644
      if (interrupt_simulator) {
          work_loop->removeEventSource(interrupt_simulator);
          OSSafeReleaseNULL(interrupt_simulator);
-@@ -395,6 +426,9 @@ IOReturn VoodooI2CHIDDevice::setReport(IOMemoryDescriptor* report, IOHIDReportTy
+@@ -395,6 +447,9 @@ IOReturn VoodooI2CHIDDevice::setReport(IOMemoryDescriptor* report, IOHIDReportTy
      IOFree(arguments, arguments_length);
      IOFree(orig_buffer, report->getLength());
  
@@ -83,7 +172,7 @@ index 9a4edbb..ed84e55 100644
      return ret;
  }
  
-@@ -409,6 +443,97 @@ void VoodooI2CHIDDevice::lookupQuirks() {
+@@ -409,6 +464,97 @@ void VoodooI2CHIDDevice::lookupQuirks() {
      }
  }
  
@@ -181,7 +270,7 @@ index 9a4edbb..ed84e55 100644
  IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService* whatDevice) {
      if (whatDevice != this)
          return kIOReturnInvalid;
-@@ -427,6 +552,11 @@ IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService*
+@@ -427,6 +573,11 @@ IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService*
  
              startInterrupt();
  
@@ -193,7 +282,7 @@ index 9a4edbb..ed84e55 100644
              if (quirks & I2C_HID_QUIRK_RESET_ON_RESUME) {
                  resetHIDDevice();
              } else {
-@@ -491,6 +621,20 @@ bool VoodooI2CHIDDevice::handleStart(IOService* provider) {
+@@ -491,6 +642,20 @@ bool VoodooI2CHIDDevice::handleStart(IOService* provider) {
      api->joinPMtree(this);
      registerPowerDriver(this, VoodooI2CIOPMPowerStates, kVoodooI2CIOPMNumberPowerStates);
  
@@ -205,7 +294,7 @@ index 9a4edbb..ed84e55 100644
 +        ptp_fix_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &VoodooI2CHIDDevice::ptpFixTimerFired));
 +        if (ptp_fix_timer && work_loop->addEventSource(ptp_fix_timer) == kIOReturnSuccess) {
 +            ptp_fix_count = 0;
-+            ptp_fix_timer->setTimeoutMS(3000);
++            ptp_fix_timer->setTimeoutMS(500);
 +        } else {
 +            OSSafeReleaseNULL(ptp_fix_timer);
 +        }
@@ -214,11 +303,78 @@ index 9a4edbb..ed84e55 100644
      // Give the reset a bit of time so that IOHIDDevice doesnt happen to start requesting the report
      // descriptor before the driver is ready
  
+@@ -584,28 +749,41 @@ OSString* VoodooI2CHIDDevice::newManufacturerString() const {
+ }
+ 
+ void VoodooI2CHIDDevice::simulateInterrupt(OSObject* owner, IOTimerEventSource* timer) {
+-    AbsoluteTime prev_time = last_multi_touch_event;
++    if (!interrupt_simulator)
++        return;
++
++    int drained = 0;
+     if (awake) {
+-        VoodooI2CHIDDevice::getInputReport();
++        while (awake && drained < 4 && readOneInputReport()) {
++            drained++;
++        }
+     }
+ 
+-    if (last_multi_touch_event == 0) {
+-        interrupt_simulator->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT);
++    if (drained > 0) {
++        interrupt_simulator->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT_BUSY);
+         return;
+     }
+ 
+-    IOSleep(1);
+-    if (last_multi_touch_event != prev_time) {
+-        interrupt_simulator->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT_BUSY);
++    if (last_multi_touch_event == 0) {
++        interrupt_simulator->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT);
+         return;
+     }
+ 
+-    uint64_t        nsecs;
+-    AbsoluteTime    cur_time;
++    uint64_t nsecs = 0;
++    AbsoluteTime cur_time;
+     clock_get_uptime(&cur_time);
+-    SUB_ABSOLUTETIME(&cur_time, &last_multi_touch_event);
+-    absolutetime_to_nanoseconds(cur_time, &nsecs);
+-    interrupt_simulator->setTimeoutMS((nsecs > 1500000000) ? INTERRUPT_SIMULATOR_TIMEOUT_IDLE : INTERRUPT_SIMULATOR_TIMEOUT_BUSY);
++    if (cur_time > last_multi_touch_event) {
++        SUB_ABSOLUTETIME(&cur_time, &last_multi_touch_event);
++        absolutetime_to_nanoseconds(cur_time, &nsecs);
++    }
++
++    UInt32 next_ms = INTERRUPT_SIMULATOR_TIMEOUT_IDLE;
++    if (nsecs < 500000000ULL)
++        next_ms = INTERRUPT_SIMULATOR_TIMEOUT_BUSY;
++    else if (nsecs < 3000000000ULL)
++        next_ms = INTERRUPT_SIMULATOR_TIMEOUT_WARM;
++
++    interrupt_simulator->setTimeoutMS(next_ms);
+ }
+ 
+ bool VoodooI2CHIDDevice::open(IOService *forClient, IOOptionBits options, void *arg) {
 diff --git a/VoodooI2CHID/VoodooI2CHIDDevice.hpp b/VoodooI2CHID/VoodooI2CHIDDevice.hpp
-index e720658..ebe7536 100644
+index e720658..6159618 100644
 --- a/VoodooI2CHID/VoodooI2CHIDDevice.hpp
 +++ b/VoodooI2CHID/VoodooI2CHIDDevice.hpp
-@@ -265,6 +265,10 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
+@@ -19,9 +19,10 @@
+ #include <IOKit/hid/IOHIDElement.h>
+ #include "../../../Dependencies/helpers.hpp"
+ 
+-#define INTERRUPT_SIMULATOR_TIMEOUT 5
++#define INTERRUPT_SIMULATOR_TIMEOUT 8
+ #define INTERRUPT_SIMULATOR_TIMEOUT_BUSY 2
+-#define INTERRUPT_SIMULATOR_TIMEOUT_IDLE 50
++#define INTERRUPT_SIMULATOR_TIMEOUT_WARM 4
++#define INTERRUPT_SIMULATOR_TIMEOUT_IDLE 8
+ 
+ #define I2C_HID_PWR_ON  0x00
+ #define I2C_HID_PWR_SLEEP 0x01
+@@ -265,6 +266,10 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
  
      IOReturn setPowerState(unsigned long whichState, IOService* whatDevice) override;
  
@@ -229,7 +385,7 @@ index e720658..ebe7536 100644
      /* Issues an I2C-HID set report command.
       * @report The report data to be sent to the device
       * @reportType The type of HID report to be sent
-@@ -288,6 +292,9 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
+@@ -288,6 +293,9 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
      UInt16 hid_descriptor_register;
      IOTimerEventSource* interrupt_simulator;
      IOInterruptEventSource* interrupt_source;
@@ -239,10 +395,12 @@ index e720658..ebe7536 100644
      bool ready_for_input;
      bool* reset_event;
      bool is_interrupt_started = false;
-@@ -317,6 +324,12 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
+@@ -317,6 +325,14 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
      void startInterrupt();
  
      void stopInterrupt();
++
++    bool readOneInputReport();
 +
 +    IOReturn kickPowerOnGated();
 +
@@ -252,3 +410,184 @@ index e720658..ebe7536 100644
  };
  
  
+diff --git a/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.cpp b/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.cpp
+index 64e1575..6a0d72b 100644
+--- a/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.cpp
++++ b/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.cpp
+@@ -84,46 +84,87 @@ const char* VoodooI2CMultitouchHIDEventDriver::getProductName() {
+     return "Multitouch HID Device";
+ }
+ 
++void VoodooI2CMultitouchHIDEventDriver::releaseActiveTouches(AbsoluteTime timestamp) {
++    if (!has_active_touches || !digitiser.transducers)
++        return;
++
++    for (unsigned int i = 0; i < digitiser.transducers->getCount(); i++) {
++        VoodooI2CDigitiserTransducer* t = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
++        if (t) {
++            setButtonState(&t->tip_switch, 0, 0, timestamp);
++            setButtonState(&t->physical_button, 0, 0, timestamp);
++        }
++    }
++    digitiser.current_contact_count = 0;
++    digitiser.report_count = 1;
++    digitiser.current_report = 1;
++    has_active_touches = false;
++
++    VoodooI2CMultitouchEvent event;
++    event.contact_count = 0;
++    event.transducers = digitiser.transducers;
++    forwardReport(event, timestamp);
++}
++
+ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor* report, IOHIDReportType report_type, UInt32 report_id) {
+     // Touchpad is disabled through ApplePS2Keyboard request
+     if (ignore_all)
+         return;
+-    
++
++    if (!readyForReports() || report_type != kIOHIDReportTypeInput)
++        return;
++
+     uint64_t now_abs;
+     clock_get_uptime(&now_abs);
++    last_multi_touch_event = now_abs;
+     uint64_t now_ns;
+     absolutetime_to_nanoseconds(now_abs, &now_ns);
+-    
+-    if (report_type == kIOHIDReportTypeInput && readyForReports())
+-        clock_get_uptime(&last_multi_touch_event);
+-    
+-    // Ignore touchpad interaction(s) shortly after typing
+-    if (now_ns - key_time < max_after_typing)
+-        return;
+-    
+-    if (!readyForReports() || report_type != kIOHIDReportTypeInput)
++
++    // Ignore new touchpad interactions shortly after typing, but never drop ongoing
++    // touch movement or lift-off packets (dropping lift-off strands known_ids active).
++    if (!has_active_touches && (now_ns - key_time < max_after_typing))
+         return;
+ 
+-    if (digitiser.contact_count && digitiser.contact_count->getValue()) {
+-        digitiser.current_contact_count = digitiser.contact_count->getValue();
+-        
+-        UInt8 finger_count = digitiser.fingers->getCount();
+-        
+-        // Round up the result of division by finger_count
+-        // This is equivalent to ceil(1.0f * digitiser.current_contact_count / finger_count)
+-        digitiser.report_count = (digitiser.current_contact_count + finger_count - 1) / finger_count;
++    if (digitiser.contact_count) {
++        UInt8 raw_count = digitiser.contact_count->getValue();
++        digitiser.current_contact_count = raw_count;
++
++        UInt8 finger_count = digitiser.fingers ? digitiser.fingers->getCount() : 0;
++        if (raw_count > 0 && finger_count > 0) {
++            digitiser.report_count = (raw_count + finger_count - 1) / finger_count;
++        } else {
++            digitiser.report_count = 1;
++        }
++        digitiser.current_report = 1;
++    } else if (digitiser.transducers) {
++        digitiser.current_contact_count = digitiser.transducers->getCount();
++        digitiser.report_count = 1;
+         digitiser.current_report = 1;
+     }
+ 
+     handleDigitizerReport(timestamp, report_id);
+ 
+     if (digitiser.current_report == digitiser.report_count) {
++        bool any_down = false;
++        if (!digitiser.contact_count || digitiser.current_contact_count > 0) {
++            for (unsigned int i = 0; digitiser.transducers && i < digitiser.transducers->getCount(); i++) {
++                VoodooI2CDigitiserTransducer* t = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
++                if (t && t->type == kDigitiserTransducerFinger && t->tip_switch.value()) {
++                    any_down = true;
++                    break;
++                }
++            }
++        }
++        if (digitiser.primaryButton && digitiser.primaryButton->getValue())
++            any_down = true;
++        has_active_touches = any_down;
++
+         VoodooI2CMultitouchEvent event;
+         event.contact_count = digitiser.current_contact_count;
+         event.transducers = digitiser.transducers;
+ 
+         forwardReport(event, timestamp);
+-        
++
+         digitiser.report_count = 1;
+         digitiser.current_report = 1;
+     } else {
+@@ -840,6 +881,11 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::message(UInt32 type, IOService* prov
+ #endif
+             // ignore_all is true when trackpad has been disabled
+             if (enable == ignore_all) {
++                if (!enable) {
++                    AbsoluteTime now_ts;
++                    clock_get_uptime(&now_ts);
++                    releaseActiveTouches(now_ts);
++                }
+                 // save state, and update LED
+                 ignore_all = !enable;
+             }
+diff --git a/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.hpp b/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.hpp
+index 5a734cb..a3421ce 100644
+--- a/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.hpp
++++ b/VoodooI2CHID/VoodooI2CMultitouchHIDEventDriver.hpp
+@@ -260,6 +260,9 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
+     IOHIDDevice* hid_device;
+     VoodooI2CMultitouchInterface* multitouch_interface;
+     bool should_have_interface = true;
++    bool has_active_touches = false;
++
++    void releaseActiveTouches(AbsoluteTime timestamp);
+ 
+     virtual void forwardReport(VoodooI2CMultitouchEvent event, AbsoluteTime timestamp);
+     
+diff --git a/VoodooI2CHID/VoodooI2CPrecisionTouchpadHIDEventDriver.cpp b/VoodooI2CHID/VoodooI2CPrecisionTouchpadHIDEventDriver.cpp
+index 4212e6c..1cd4667 100644
+--- a/VoodooI2CHID/VoodooI2CPrecisionTouchpadHIDEventDriver.cpp
++++ b/VoodooI2CHID/VoodooI2CPrecisionTouchpadHIDEventDriver.cpp
+@@ -22,9 +22,24 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
+ }
+ 
+ void VoodooI2CPrecisionTouchpadHIDEventDriver::handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor *report, IOHIDReportType report_type, UInt32 report_id) {
+-    if (!ready)
++    if (!ready || report_type != kIOHIDReportTypeInput)
+         return;
+ 
++    if (digitiser.contact_count) {
++        bool id_ok = (report_id == digitiser.contact_count->getReportID());
++        if (!id_ok && digitiser.styluses && digitiser.styluses->getCount() > 0 && digitiser.wrappers) {
++            VoodooI2CHIDTransducerWrapper* sw = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getLastObject());
++            VoodooI2CDigitiserStylus* st = (sw && sw->transducers) ?
++                OSDynamicCast(VoodooI2CDigitiserStylus, sw->transducers->getObject(0)) : NULL;
++            IOHIDElement* el = (st && st->collection && st->collection->getChildElements()) ?
++                OSDynamicCast(IOHIDElement, st->collection->getChildElements()->getObject(0)) : NULL;
++            if (el && report_id == el->getReportID())
++                id_ok = true;
++        }
++        if (!id_ok)
++            return;
++    }
++
+     super::handleInterruptReport(timestamp, report, report_type, report_id);
+ }
+ 
+@@ -50,8 +65,12 @@ IOReturn VoodooI2CPrecisionTouchpadHIDEventDriver::setPowerState(unsigned long w
+     if (whatDevice != this)
+         return kIOReturnInvalid;
+     if (!whichState) {
+-        if (awake)
++        if (awake) {
++            AbsoluteTime now_ts;
++            clock_get_uptime(&now_ts);
++            releaseActiveTouches(now_ts);
+             awake = false;
++        }
+     } else {
+         if (!awake) {
+             IOSleep(10);

@@ -176,7 +176,7 @@
 | | **蓝牙 & 隔空投送（AirDrop）** | ✅ | `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 + `BlueToolFixup` 2.7.2 + `ForbiddenItlwm` AWDL（`PowerTimeoutKernelPanic = false` + `-btleadvnodupfilter` 1–2 s 极速起传）；双向 AirDrop 且睡眠唤醒持续可用（**更新 macOS 前务必先移除 `-btleadv` 与 `-btleadvnodupfilter`**） |
 | **音频** | **内置麦克风（Intel SST DMIC）** | ✅ | 自研 [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.1（SOF IPC4 + NHLT + **RNNoise 神经降噪** + 原生 `AppleHDA.kext` 本地化 + Siri `'imic'` + 500 ms 自愈看门狗）+ 定制 `AppleALC`（移除未接线 `0x12` 死麦），系统唯一默认「内置麦克风」；空闲 5 s 与 S0ix 自动断电恢复 |
 | | 扬声器 / 3.5 mm 耳机孔 | ✅ | `lggram-audiod` 自动初始化 4 颗智能功放并开启 0x17 引脚（唤醒重初始化）；耳机孔正常 |
-| **外设与存储** | 触控板 / 键盘 | ✅ | 隐藏式压感触控板多指手势（轮询模式 + 本仓库 PTP 修复）；PS/2 键盘含亮度、音量、`Fn+F1` / `Fn+Shift+F1` |
+| **外设与存储** | **触控板 / 键盘** | ✅ | `TOPS0102` 隐藏式压感触控板完整原生 MT2 多指手势（定制 `VoodooI2C` + `VoodooI2CHID`：125–500 Hz 无阻塞自适应轮询、`ContactID` 全槽位追踪，彻底消除轻触漏检、点击误弹查询菜单与停顿抬手异地落指光标跳变）；PS/2 背光键盘含亮度、音量、`Fn+F1` / `Fn+Shift+F1` |
 | | NVMe / 电池 / 摄像头 / USB | ✅ | `NVMeFix`、`ECEnabler` + `SMCBatteryManager`、FHD 摄像头与 USB 端口均正常 |
 | | 自动亮度（环境光传感器） | ❌ | 硬件本身无物理环境光传感器（无 ACPI0008 / ISH / I2C 光感设备） |
 
@@ -288,7 +288,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | `acpi=0x01000000` | AppleACPIPlatform 启用 S0ix Deep Idle 深度空闲路径 |
 | `-s0ixd3 -s0ixhdapm s0ixhdapg=0 -s0ixwifipm -s0ixrefclk -s0ixrtsxpm` | S0ixStandby：未绑驱动 PCI D3hot、HDA 时钟门控、Wi-Fi D3、停 PCH refclk、Realtek RTS522A 芯片断电（解锁 S0i3.0） |
 | `revcpu=1` / `lilucpu=17` | RestrictEvents 显示真实 CPU 名称；Lilu 显式指定 Raptor Lake 架构（补足 Lilu 1.7.2 缺 `0xBA` 型号表，恢复 `SMCProcessor` 温度与 RAPL 功耗） |
-| `alcverbs=1` / `-btlfxallowanyaddr` / `-vi2c-force-polling` | AppleALC 开放 verb 接口（供 `lggram-audiod`）；BlueToolFixup 允许任意蓝牙地址；VoodooI2C 强制轮询模式 |
+| `alcverbs=1` / `-btlfxallowanyaddr` / `-vi2c-force-polling` | AppleALC 开放 verb 接口（供 `lggram-audiod`）；BlueToolFixup 允许任意蓝牙地址；VoodooI2C 启用定制 125–500 Hz 无阻塞轮询（兼顾跟手响应与 S0ix 97.7% 睡眠） |
 | `-itlwmwpa3` / `itlwm_he=1` / `-itlwmlidwake` | ForbiddenItlwm：启用实验性驱动确认开关、AX211 802.11ax（Wi-Fi 6 / 2401 Mbps）、合盖唤醒提前就绪 |
 | `-btleadv` | BTLEAdvFixup：启用 Intel BLE 扩展广播与 `bluetoothd` 补丁以支持原生 AirDrop（**更新 macOS 前务必先移除**） |
 | `-btleadvnodupfilter` | BTLEAdvFixup：关闭 `bluetoothd` 扫描去重过滤（规避 Intel 蓝牙仅按 MAC 去重吞掉 iPhone AirDrop 建链广播），冷启动从 3–10 s 缩至 1–2 s（本机实测 `bluetoothd` 约 0.1–0.3% CPU；**更新 macOS 前需与 `-btleadv` 一并移除**；高密度 BLE 场所如极致在意续航可删去） |
@@ -314,7 +314,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | ECEnabler | 1.0.6 | 1Revenger1 | 电池信息 |
 | NVMeFix | 1.1.3 | acidanthera | NVMe 电源管理 |
 | VoodooPS2Controller | 2.3.7 | acidanthera | 仅启用键盘 |
-| VoodooI2C / VoodooI2CHID | 2.9.1（CI `6be653a`）+ 本地补丁 | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) | Raptor Lake I2C `51E8` + `patches/VoodooI2CHID-lg-gram-ptp-fix.patch` |
+| VoodooI2C / VoodooI2CHID | 2.9.1（CI `6be653a`）+ 本地补丁 | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) | Raptor Lake I2C `51E8` + `patches/VoodooI2CHID-lg-gram-ptp-fix.patch` + `patches/VoodooI2C-2.9.1-native-engine-ptp-fix.patch`（零盲区 125–500 Hz 轮询、消除点按漏检/误弹菜单与抬手异地落指光标跳变） |
 | **ForbiddenItlwm** | **0.7.0-beta.2 + 本地补丁（`fix1`，Sequoia）** | [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) | 由 `patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch` 编译；Intel AX211 Wi-Fi 6 / WPA3 / Wi-Fi 7 MLO 单链路 + AWDL AirDrop，修复 LAR 测试锁定、AWDL 队列重置与 TVQM 崩溃（`MinKernel 24.2.0` / `MaxKernel 24.99.99`） |
 | IntelBluetoothFirmware | 2.5.3 | [lshbluesky/IntelBluetoothFirmware](https://github.com/lshbluesky/IntelBluetoothFirmware) | Intel 蓝牙固件加载 |
 | **BTLEAdvFixup** | **0.9.11（Sequoia）** | [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) | Intel BLE 扩展广播与 AirDrop 补丁，**替代** `IntelBTPatcher`（不可同开；`MinKernel 24.2.0` / `MaxKernel 24.99.99`） |
@@ -352,7 +352,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | [PR #23](https://github.com/labrouss/S0ixStandby/pull/23) | Realtek RTS522A 读卡器芯片级断电（`-s0ixrtsxpm`） |
 
 <details>
-<summary><b>展开查看全部 6 项本地补丁与自研驱动技术细节及编译方法</b></summary>
+<summary><b>展开查看全部 7 项本地补丁与自研驱动技术细节及编译方法</b></summary>
 
 #### 1. WhateverXe 0.8.4 综合修复（`patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch`）
 基于上游 [WhateverXe 0.8.4](https://github.com/b00t0x/WhateverXe/releases/tag/0.8.4)（`493972064866030d9442919ee3947c32a23d59a4`）：
@@ -394,8 +394,22 @@ git apply /path/to/patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch
 python3 tools/build.py --target sequoia --out build-sequoia-fix1
 ```
 
-#### 6. VoodooI2CHID / 扬声器服务 / 历史补丁归档
-- `patches/VoodooI2CHID-lg-gram-ptp-fix.patch`：修复 TOPS0102 触控板 Precision Touchpad Input Mode 与 Selective Reporting 写入长度。
+#### 6. VoodooI2C / VoodooI2CHID 2.9.1：TOPS0102 压感触控板根因修复（`patches/VoodooI2CHID-lg-gram-ptp-fix.patch` + `patches/VoodooI2C-2.9.1-native-engine-ptp-fix.patch`）
+基于上游 [VoodooI2C 2.9.1](https://github.com/VoodooI2C/VoodooI2C)（`6be653a`），针对 `TOPS0102`（`0x35CC:0x0103`）压感触控板在 macOS Sequoia 下的采样与状态机缺陷进行全链路修复：
+1. **消除滑动停顿抬手再异地落指时的光标跨屏瞬移**：修复 `getInputReport`/`getReport` 在 I2C 读取失败时解析未初始化堆内存的隐患；移除轮询工作循环中的阻塞 `IOSleep(1)`，将原 50 ms（19 Hz）空闲盲区升级为 **2 / 4 / 8 ms（500 / 250 / 125 Hz）自适应无阻塞轮询 + 单次最多 4 包连读排空**（睡眠时随 `stopInterrupt()` 完全停表，零损 S0ix）；修复 `VoodooI2CMultitouchHIDEventDriver` 在 `ContactCount=0` 时漏更计数、打字防误触（`QuietTimeAfterTyping`）吞掉活跃手指抬手包，以及 `0x01`/`0x42`/`0x43` 杂散 ReportID 重放旧坐标的问题；将 `VoodooI2CNativeEngine` 重构为**按 `ContactID` 追踪全 5 槽位触点与 `1→0` 抬手过渡**（新落指强制锚定起点，并带物理不可能跨板跃迁自动抬手重锚保护）。
+2. **消除点击时误弹右键/查询菜单闪退**：`TOPS0102` 无硬件压力轴（`TipPressure`），停用 `VoodooI2CNativeEngine` 在无压力传感器压感板上将微动点击伪造为 `pressure=0xff` 的假 Force Touch 逻辑（交由 `VoodooInput` 原生输出物理主键点击 `report[1]=1`），并避免将单指物理点击或并排双指右键误标为休息拇指（`kMT2FingerTypeThumb`）。
+3. **消除原地轻触/快速点按偶发漏检与开机竞态**：针对 PTP 触控板原地轻触无中间位移包及 `AppleMultitouchTrackpadHIDEventDriver` 过滤 `<18 ms` 极短轻触的机制，自动补齐 1 帧同坐标 `state=4` 接触帧并通过非阻塞 `IOTimerEventSource` 保底 `24 ms` 轻触驻留窗口；双指与微动同帧按下时相位化先发落指帧；修复开机及唤醒 `0x05`/`0x03` 双字节特性报告重写与 `VoodooI2CNativeEngine::start()` 中 `VoodooInputSupported` 属性晚于 `registerService()` 的竞态。
+
+```bash
+git clone --recursive https://github.com/VoodooI2C/VoodooI2C.git
+cd VoodooI2C && git checkout 6be653a && git submodule update --init --recursive
+git apply /path/to/patches/VoodooI2C-2.9.1-native-engine-ptp-fix.patch
+(cd "VoodooI2C Satellites/VoodooI2CHID" && git apply /path/to/patches/VoodooI2CHID-lg-gram-ptp-fix.patch)
+/path/to/tools/touchpad/build-voodooi2c.sh "$PWD" /path/to/MacKernelSDK
+/path/to/tools/touchpad/build-voodooi2chid.sh "$PWD" /path/to/MacKernelSDK
+```
+
+#### 7. 扬声器服务与历史补丁归档
 - `patches/IntelBTPatcher-2.5.3-intel-only-filter.patch`：历史参考/备用补丁（当前 EFI 已由 `BTLEAdvFixup.kext` 接管蓝牙 USB Hook 以支持 AirDrop；若停用 `BTLEAdvFixup` 切回 `IntelBTPatcher`，可用该补丁避免 Sequoia 下 USB 外设异常）。
 - `tools/audio/lggram-audiod.swift`：开机及唤醒后经 `ALCUserClientProvider`（`alcverbs=1`）初始化 4 颗智能功放并开启 0x17 引脚。
 - `patches/WhateverXe-0.7.0-*` / `0.8.0-*` 为早期版本历史归档，当前 EFI 以 `WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch` 为准。
@@ -444,14 +458,14 @@ EFI/BOOT/BOOTx64.efi        OpenCore 引导文件（仅 U 盘启动用）
 EFI/OC/                     OpenCore 1.0.8 + 驱动 + ACPI + OpenCanopy 主题
 ACPI-src/                   SSDT 源码（含 SSDT-LPS0 / SSDT-LID-PRW0）
 docs/images/                LG gram Style 16 实机桌面展示图 + IntelSOFDMIC / LGGramFan 实机截图
-patches/                    WhateverXe / S0ixStandby / ForbiddenItlwm / AppleALC / VoodooI2CHID / IntelBTPatcher 补丁
+patches/                    WhateverXe / S0ixStandby / ForbiddenItlwm / AppleALC / VoodooI2C(HID) / IntelBTPatcher 补丁
 resources/display/          原厂 256B EDID 备份
 tools/install.sh            安装后工具一键安装（audiod / wifikick / vi2ckick）
 tools/audio/                扬声器服务（lggram-audiod）和手动功放脚本
 tools/sofdmic/              自研 IntelSOFDMIC.kext v0.3.0（SOF IPC4 内置麦克风 + RNNoise + Siri 'imic'）源码与安装脚本
 tools/lgfan/                自研 LGGramFan.kext v0.3.3（RAPL 性能档 + EC 冷却独立记忆 + Fn+F1/Fn+Shift+F1 + HUD）源码与安装脚本
 tools/wifikick/             开机 Wi-Fi 自动重连
-tools/touchpad/             vi2ckick 和 VoodooI2CHID 编译脚本
+tools/touchpad/             vi2ckick 及 VoodooI2C / VoodooI2CHID 编译脚本
 tools/diagnostics/          显示与 HEVC 硬解检测工具
 ```
 
@@ -484,7 +498,7 @@ EFI 中的二进制与补丁组件版权归原作者所有，按各自许可分�
 - **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (GPU-scaled & pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (`Display13DBUF::requiredSlices` MBUS 2×2 pairs, `Display13FBMemory::nativeLogicalSurface` `fb+0x4340`, `Display13WM` 2-PPC CDCLK budget).
 - **Native Unique Built-in Microphone (custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.1 + patched `AppleALC` 1.9.8)**: Intel PCH cAVS 2.5 Audio DSP (`8086:51CA`) PDM DMIC driver (installed via `sudo ./tools/sofdmic/install.sh`). Cold-boots Intel-signed `sof-rpl.ri` v2.12.0.1 (~136 ms) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background noise reduction, strictly `-mno-sse` isolated), binds `AppleHDA.kext` native localization (`DevShortNameIMic` / `InternalMic` / `num-internal-mics=1` / `'bltn'` / `'imic'` for Siri & Dictation), and includes a 500 ms stall-recovery watchdog. Paired with `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch` (disabling the unwired ALC298 `0x12` phantom mic and setting `ExtMic` `MikeyDriverRequired=false` for instant 25 ms boot), macOS exposes a single native **Built-in Microphone** alongside the 4-amp speakers and 3.5 mm combo jack.
 - **CPU thermal sensors & dual-dimension perf/cooling control (custom [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.3)**: `lilucpu=17` restores `SMCProcessor.kext` CPU package/core temps, voltage, and RAPL power; bundled `LGGramFan.kext` controls unlocked dual-channel Intel RAPL (`MSR 0x610` + `MCHBAR 0x59A0`) across 3 performance modes (**Eco 12W/18W · Balanced 28W/43W · Performance 38W/56W** via **`Fn+F1`**) and independently remembers a 4-tier EC cooling curve (**Silent [0x33 fan off] / Low [0x11 400 MHz EC lock] / Normal / High** via **`Fn+Shift+F1`**; defaults to **Balanced + Normal** at boot with boot/S0ix-wake race guard), exposes a VirtualSMC fan plugin (0 SSE/FPU instructions), and pairs with `./tools/lgfan/install.sh` (`lgfan` CLI + 0% idle-CPU native frosted-glass HUD).
-- **Wi-Fi 6 / WPA3 / AirDrop & Peripherals**: Intel AX211 via [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2 + `patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch` (`fix1`: standard Intel LAR eliminating the 45-min AX211 OEM test-mode 15-min RF lockout, generation-guarded AWDL queue reset fixing `site 4` watchdog loops & `queue-owned`, and `iwx_flush_sta_tids` before `REMOVE_STA` fixing `LMAC 0x0000420b` firmware crashes; `802.11ax` 160 MHz / 2401 Mbps, WPA3-only & Wi-Fi 7 MLO single-link compatible, `-itlwmlidwake`, AWDL AirDrop) + `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 (`-btleadv -btleadvnodupfilter`, replacing `IntelBTPatcher` for fast 1–2 s AirDrop discovery) + `BlueToolFixup` 2.7.2 + `PowerTimeoutKernelPanic = false` (S0ix `S0i3.0 97.7%` preserved), I2C touchpad (polling mode + PTP fix), speakers (`tools/audio`), NVMe, battery, camera, USB.
+- **Wi-Fi 6 / WPA3 / AirDrop & Peripherals**: Intel AX211 via [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2 + `patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch` (`fix1`: standard Intel LAR eliminating the 45-min AX211 OEM test-mode 15-min RF lockout, generation-guarded AWDL queue reset fixing `site 4` watchdog loops & `queue-owned`, and `iwx_flush_sta_tids` before `REMOVE_STA` fixing `LMAC 0x0000420b` firmware crashes; `802.11ax` 160 MHz / 2401 Mbps, WPA3-only & Wi-Fi 7 MLO single-link compatible, `-itlwmlidwake`, AWDL AirDrop) + `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 (`-btleadv -btleadvnodupfilter`, replacing `IntelBTPatcher` for fast 1–2 s AirDrop discovery) + `BlueToolFixup` 2.7.2 + `PowerTimeoutKernelPanic = false` (S0ix `S0i3.0 97.7%` preserved), I2C `TOPS0102` haptic touchpad (125–500 Hz zero-sleep polling + `VoodooI2CHID` / `VoodooI2CNativeEngine` PTP fixes: zero missed taps, zero spurious Force-Click popups, zero re-touch cursor jumps), speakers (`tools/audio`), NVMe, battery, camera, USB.
 
 **Upstream contributions**:
 - WhateverXe: [b00t0x/WhateverXe#297](https://github.com/b00t0x/WhateverXe/issues/297), [#298](https://github.com/b00t0x/WhateverXe/issues/298), [#299](https://github.com/b00t0x/WhateverXe/issues/299) (related to [#286](https://github.com/b00t0x/WhateverXe/issues/286)).
