@@ -172,7 +172,7 @@
 | | **物理合盖 / 开盖唤醒** | ✅ | `SSDT-LID-PRW0`（仅 Darwin 生效）通过 EC GPE `0x6E` 唤醒并解除 `_Q6C` 2 Hz 热阈值 SCI 风暴 |
 | | 休眠（Hibernate 写盘） | ❌ | `hibernatemode 25` 不可用，请保持 `hibernatemode 0` 使用 S0ix 深度睡眠 |
 | **温控与传感** | **CPU 传感 & 性能/冷却控制** | ✅ | `lilucpu=17` 恢复 `SMCProcessor` 封装/核心温度与 RAPL 功耗；自研 [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.3（`Fn+F1` RAPL 性能档 + `Fn+Shift+F1` 独立记忆 EC 冷却，开机默认 **标准 + 标准** + 毛玻璃 HUD + VirtualSMC 风扇接口） |
-| **无线与生态** | **Wi-Fi 6 · WPA3 / Wi-Fi 7 MLO** | ✅ | [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2（Sequoia）：`802.11ax`（实测 160 MHz / 2401 Mbps）、仅 WPA3 与 Wi-Fi 7 MLO 单链路接入（AX211 为 Wi-Fi 6E 硬件）；`-itlwmlidwake` 开盖即连，S0ix `97.7%` 无损 |
+| **无线与生态** | **Wi-Fi 6 · WPA3 / Wi-Fi 7 MLO** | ✅ | [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2 + 本地补丁（`fix1`，Sequoia）：`802.11ax`（实测 160 MHz / 2401 Mbps）、仅 WPA3 与 Wi-Fi 7 MLO 单链路接入（AX211 为 Wi-Fi 6E 硬件）；修复标准 LAR 45 分钟断网锁定、AWDL 队列代次污染与 TVQM 固件崩溃；`-itlwmlidwake` 开盖即连，S0ix `97.7%` 无损 |
 | | **蓝牙 & 隔空投送（AirDrop）** | ✅ | `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 + `BlueToolFixup` 2.7.2 + `ForbiddenItlwm` AWDL（`PowerTimeoutKernelPanic = false` + `-btleadvnodupfilter` 1–2 s 极速起传）；双向 AirDrop 且睡眠唤醒持续可用（**更新 macOS 前务必先移除 `-btleadv` 与 `-btleadvnodupfilter`**） |
 | **音频** | **内置麦克风（Intel SST DMIC）** | ✅ | 自研 [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.1（SOF IPC4 + NHLT + **RNNoise 神经降噪** + 原生 `AppleHDA.kext` 本地化 + Siri `'imic'` + 500 ms 自愈看门狗）+ 定制 `AppleALC`（移除未接线 `0x12` 死麦），系统唯一默认「内置麦克风」；空闲 5 s 与 S0ix 自动断电恢复 |
 | | 扬声器 / 3.5 mm 耳机孔 | ✅ | `lggram-audiod` 自动初始化 4 颗智能功放并开启 0x17 引脚（唤醒重初始化）；耳机孔正常 |
@@ -292,7 +292,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | `-itlwmwpa3` / `itlwm_he=1` / `-itlwmlidwake` | ForbiddenItlwm：启用实验性驱动确认开关、AX211 802.11ax（Wi-Fi 6 / 2401 Mbps）、合盖唤醒提前就绪 |
 | `-btleadv` | BTLEAdvFixup：启用 Intel BLE 扩展广播与 `bluetoothd` 补丁以支持原生 AirDrop（**更新 macOS 前务必先移除**） |
 | `-btleadvnodupfilter` | BTLEAdvFixup：关闭 `bluetoothd` 扫描去重过滤（规避 Intel 蓝牙仅按 MAC 去重吞掉 iPhone AirDrop 建链广播），冷启动从 3–10 s 缩至 1–2 s（本机实测 `bluetoothd` 约 0.1–0.3% CPU；**更新 macOS 前需与 `-btleadv` 一并移除**；高密度 BLE 场所如极致在意续航可删去） |
-| *(可选)* `itlwm_cc=<CC>` | ForbiddenItlwm：按**实际所在国家/地区**设置两位 ISO 国家码（如中国大陆 `itlwm_cc=CN`），本仓库 `config.plist` 默认未硬编码 |
+| *(无需设置)* `itlwm_cc=<CC>` | 本仓库 `fix1` 补丁已改为标准 Intel LAR（由路由器 802.11d / CHUB 自动学习国家码）并禁用会触发 AX211 固件 45 分钟测试锁定的 `MCC_API (source 9)`，无需设置 `itlwm_cc=`（传入亦安全忽略） |
 
 <details>
 <summary><b>驱动列表（Kexts，21 项）与 ACPI 表（8 份 SSDT）详情</b></summary>
@@ -315,7 +315,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | NVMeFix | 1.1.3 | acidanthera | NVMe 电源管理 |
 | VoodooPS2Controller | 2.3.7 | acidanthera | 仅启用键盘 |
 | VoodooI2C / VoodooI2CHID | 2.9.1（CI `6be653a`）+ 本地补丁 | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) | Raptor Lake I2C `51E8` + `patches/VoodooI2CHID-lg-gram-ptp-fix.patch` |
-| **ForbiddenItlwm** | **0.7.0-beta.2（Sequoia）** | [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) | Intel AX211 Wi-Fi 6 / WPA3 / Wi-Fi 7 MLO 单链路 + AWDL AirDrop（`MinKernel 24.2.0` / `MaxKernel 24.99.99`） |
+| **ForbiddenItlwm** | **0.7.0-beta.2 + 本地补丁（`fix1`，Sequoia）** | [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) | 由 `patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch` 编译；Intel AX211 Wi-Fi 6 / WPA3 / Wi-Fi 7 MLO 单链路 + AWDL AirDrop，修复 LAR 测试锁定、AWDL 队列重置与 TVQM 崩溃（`MinKernel 24.2.0` / `MaxKernel 24.99.99`） |
 | IntelBluetoothFirmware | 2.5.3 | [lshbluesky/IntelBluetoothFirmware](https://github.com/lshbluesky/IntelBluetoothFirmware) | Intel 蓝牙固件加载 |
 | **BTLEAdvFixup** | **0.9.11（Sequoia）** | [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) | Intel BLE 扩展广播与 AirDrop 补丁，**替代** `IntelBTPatcher`（不可同开；`MinKernel 24.2.0` / `MaxKernel 24.99.99`） |
 | BlueToolFixup | 2.7.2 | acidanthera/BrcmPatchRAM | macOS 蓝牙协议栈适配 |
@@ -352,7 +352,7 @@ macOS 下挂载 LG 恢复分区参考：`sudo mount -t msdos /dev/disk0s9 /tmp/l
 | [labrouss/S0ixStandby](https://github.com/labrouss/S0ixStandby) | [PR #23](https://github.com/labrouss/S0ixStandby/pull/23) | Realtek RTS522A 读卡器芯片级断电（`-s0ixrtsxpm`） |
 
 <details>
-<summary><b>展开查看全部 5 项本地补丁与自研驱动技术细节及编译方法</b></summary>
+<summary><b>展开查看全部 6 项本地补丁与自研驱动技术细节及编译方法</b></summary>
 
 #### 1. WhateverXe 0.8.4 综合修复（`patches/WhateverXe-0.8.4-lg-gram-120hz-s0ix.patch`）
 基于上游 [WhateverXe 0.8.4](https://github.com/b00t0x/WhateverXe/releases/tag/0.8.4)（`493972064866030d9442919ee3947c32a23d59a4`）：
@@ -381,7 +381,20 @@ python3 tools/build.py --release
 #### 4. LGGramFan 与 VirtualSMC 传感器修复（`EFI/OC/Kexts/LGGramFan.kext` + `tools/lgfan/`）
 `lilucpu=17` 补足 Lilu 1.7.2 缺少 Raptor Lake-P (`0xBA`) 型号表的问题，恢复 `SMCProcessor` CPU 封装/核心温度与 RAPL 功耗；`LGGramFan.kext` v0.3.3 实现双通道 Intel RAPL（`MSR 0x610` + `MCHBAR 0x59A0`）三档性能 + 四档 EC 冷却独立记忆（开机默认标准性能 + 标准冷却 `0x00`）+ `\XINI` 原生 `Fn+F1` / `Fn+Shift+F1` + VirtualSMC 1.3.8 零 SSE 风扇插件。
 
-#### 5. VoodooI2CHID / 扬声器服务 / 历史补丁归档
+#### 5. ForbiddenItlwm 0.7.0-beta.2：AX211 稳定性根因修复（`patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch`）
+基于上游 [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) `0.7.0-beta.2`（`83ced9a9c0b16468861e4f28232c8d36c6a9978c`），修复 3 处导致 AX211 长期运行断网与固件崩溃的根因（编译标识 `forbidden-0.7.0-beta.2-sequoia-fix1`）：
+1. **消除每 45–50 分钟触发一次的 15–20 分钟整卡断网锁定（禁用 `IWX_MCC_SOURCE_MCC_API` / `source 9`）**：原版在设置 `itlwm_cc=` 或收到 macOS `setCOUNTRY_CODE` 时，通过 `source_id = 9` + OEM 测试密钥下发 `MCC_UPDATE_CMD`，触发 AX211 固件 AON 硬件计时器（`0xc0a26c50`）进入 OEM 法规测试模式，运行 ~45–50 分钟后锁死所有信道（`IWX_MCC_RESP_ILLEGAL`，持续 15 分钟固件运行时间且热重启仍保留）；补丁禁用 `iwx_mcc_apply_host_country()`，全程走标准 Intel LAR（`ZZ` / `GET_CURRENT` + `WIFI` CHUB 回调）自动学习路由器国家码。
+2. **修复固件重启后 `site 4` 无限看门狗重启循环与 `queue-owned` 冲突**：在 `iwx_stop()` 与 `awdlCoexSync()` 代次切换时清空全部固件侧 AWDL 队列/站点/会话全局状态（`awdlCh6TxQueue`、`awdlCoexQueue`、`awdlCoexOrphanQueue`、`awdlPeers[]` 等），并在全部 9 处 TX/RX/BA/TVQM 匹配点加入 `sc->sc_generation` 代次校验，防止重启后正常 Wi-Fi `qid=2` 完成回报被误判为 AWDL 队列而漏清 `sc_tx_timer`。
+3. **修复 `LMAC 0x0000420b` / `UMAC 0x20000070` 固件崩溃**：在 `awdlCoexTxSetup()` / `awdlCh6TxSetup()` 失败退回发送 `IWX_REMOVE_STA` 前，以及 `iwx_tvqm_enable_txq()` 在 `SCD_QUEUE_CFG` 成功后校验失败释放 DMA 环前，先调用 `iwx_flush_sta_tids(sc, sta_id, 0xffff)` 排空固件队列。
+
+```bash
+git clone https://github.com/retropineaple/ForbiddenItlwm.git
+cd ForbiddenItlwm && git checkout 83ced9a9c0b16468861e4f28232c8d36c6a9978c
+git apply /path/to/patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch
+python3 tools/build.py --target sequoia --out build-sequoia-fix1
+```
+
+#### 6. VoodooI2CHID / 扬声器服务 / 历史补丁归档
 - `patches/VoodooI2CHID-lg-gram-ptp-fix.patch`：修复 TOPS0102 触控板 Precision Touchpad Input Mode 与 Selective Reporting 写入长度。
 - `patches/IntelBTPatcher-2.5.3-intel-only-filter.patch`：历史参考/备用补丁（当前 EFI 已由 `BTLEAdvFixup.kext` 接管蓝牙 USB Hook 以支持 AirDrop；若停用 `BTLEAdvFixup` 切回 `IntelBTPatcher`，可用该补丁避免 Sequoia 下 USB 外设异常）。
 - `tools/audio/lggram-audiod.swift`：开机及唤醒后经 `ALCUserClientProvider`（`alcverbs=1`）初始化 4 颗智能功放并开启 0x17 引脚。
@@ -410,7 +423,7 @@ python3 tools/build.py --release
 | 性能/冷却档位与 HUD | `lgfan status`；`lgfan perf eco\|balanced\|performance`；`lgfan cool silent\|low\|normal\|high [--for eco]`；快捷键 `Fn+F1` / `Fn+Shift+F1`；重载 HUD `launchctl kickstart -k gui/$(id -u)/com.lggram.lgfan-hud` |
 | 查看 S0ix 睡眠驻留率 | `ioreg -r -c S0ixStandby -l \| grep -E "Last residency\|Last LPM\|Last C-state\|RTS522A"` |
 | 升级 macOS 或停用 AirDrop | 升级前从 `boot-args` 删除 **`-btleadv`** 与 **`-btleadvnodupfilter`**；若想彻底关闭 AWDL 仅保留普通 Wi-Fi/蓝牙，追加 `-itlawdloff` 并删去上述两项 |
-| AirDrop 传输速度偏低（2.4 GHz） | ① 本仓库已默认开启 **`-btleadvnodupfilter`** 实现 1–2 s 极速起传；② 请设置实际所在地的 `itlwm_cc=<CC>`（如中国大陆 `itlwm_cc=CN`）；③ Intel LAR 在 `CN` 等区域将 5 GHz 149–161 标为被动信道，若家里 5 GHz 路由器在 36–64 信道，AWDL 会回退 2.4 GHz ch6；将路由器 5 GHz 固定到 **149 信道**（或 153/157/161）即可解锁 5 GHz 80 MHz 高速直传（20–30 MB/s） |
+| AirDrop 传输速度偏低（2.4 GHz） | ① 本仓库已默认开启 **`-btleadvnodupfilter`** 实现 1–2 s 极速起传；② `fix1` 已使用标准 Intel LAR 自动从路由器学习国家码，**无需设置 `itlwm_cc=`**；③ Intel LAR 在 `CN` 等区域将 5 GHz 149–161 标为被动信道，若家里 5 GHz 路由器在 36–64 信道，AWDL 会回退 2.4 GHz ch6；将路由器 5 GHz 固定到 **149 信道**（或 153/157/161）即可解锁 5 GHz 80 MHz 高速直传（20–30 MB/s） |
 | 重置 NVRAM 后默认进 Windows | 系统设置 → 通用 → 启动磁盘，重新选择 macOS |
 
 ### 已知限制与注意事项
@@ -431,7 +444,7 @@ EFI/BOOT/BOOTx64.efi        OpenCore 引导文件（仅 U 盘启动用）
 EFI/OC/                     OpenCore 1.0.8 + 驱动 + ACPI + OpenCanopy 主题
 ACPI-src/                   SSDT 源码（含 SSDT-LPS0 / SSDT-LID-PRW0）
 docs/images/                LG gram Style 16 实机桌面展示图 + IntelSOFDMIC / LGGramFan 实机截图
-patches/                    WhateverXe / S0ixStandby / VoodooI2CHID / IntelBTPatcher 补丁
+patches/                    WhateverXe / S0ixStandby / ForbiddenItlwm / AppleALC / VoodooI2CHID / IntelBTPatcher 补丁
 resources/display/          原厂 256B EDID 备份
 tools/install.sh            安装后工具一键安装（audiod / wifikick / vi2ckick）
 tools/audio/                扬声器服务（lggram-audiod）和手动功放脚本
@@ -471,13 +484,13 @@ EFI 中的二进制与补丁组件版权归原作者所有，按各自许可分�
 - **External displays (Type-C DP Alt Mode / HDMI hubs)**: verified zero-fault output, HiDPI scaling (GPU-scaled & pipe-scaler downscaled), high refresh (1080p/1440p @ 120 Hz, 4K HiDPI), mirror/extended switching, and hot-unplug/replug (`Display13DBUF::requiredSlices` MBUS 2×2 pairs, `Display13FBMemory::nativeLogicalSurface` `fb+0x4340`, `Display13WM` 2-PPC CDCLK budget).
 - **Native Unique Built-in Microphone (custom [`IntelSOFDMIC.kext`](tools/sofdmic/README.md) v0.3.1 + patched `AppleALC` 1.9.8)**: Intel PCH cAVS 2.5 Audio DSP (`8086:51CA`) PDM DMIC driver (installed via `sudo ./tools/sofdmic/install.sh`). Cold-boots Intel-signed `sof-rpl.ri` v2.12.0.1 (~136 ms) + dynamic ACPI `NHLT`, coexists zero-IRQ with AppleALC speakers & S0ix sleep (5 s idle + pre-sleep DSP power-down), integrates **RNNoise v0.1.1** neural noise suppression (~1.3% CPU, −30.9 dB background noise reduction, strictly `-mno-sse` isolated), binds `AppleHDA.kext` native localization (`DevShortNameIMic` / `InternalMic` / `num-internal-mics=1` / `'bltn'` / `'imic'` for Siri & Dictation), and includes a 500 ms stall-recovery watchdog. Paired with `patches/AppleALC-1.9.8-lg-gram-16z90rs-no-dead-dmic.patch` (disabling the unwired ALC298 `0x12` phantom mic and setting `ExtMic` `MikeyDriverRequired=false` for instant 25 ms boot), macOS exposes a single native **Built-in Microphone** alongside the 4-amp speakers and 3.5 mm combo jack.
 - **CPU thermal sensors & dual-dimension perf/cooling control (custom [`LGGramFan.kext`](tools/lgfan/README.md) v0.3.3)**: `lilucpu=17` restores `SMCProcessor.kext` CPU package/core temps, voltage, and RAPL power; bundled `LGGramFan.kext` controls unlocked dual-channel Intel RAPL (`MSR 0x610` + `MCHBAR 0x59A0`) across 3 performance modes (**Eco 12W/18W · Balanced 28W/43W · Performance 38W/56W** via **`Fn+F1`**) and independently remembers a 4-tier EC cooling curve (**Silent [0x33 fan off] / Low [0x11 400 MHz EC lock] / Normal / High** via **`Fn+Shift+F1`**; defaults to **Balanced + Normal** at boot with boot/S0ix-wake race guard), exposes a VirtualSMC fan plugin (0 SSE/FPU instructions), and pairs with `./tools/lgfan/install.sh` (`lgfan` CLI + 0% idle-CPU native frosted-glass HUD).
-- **Wi-Fi 6 / WPA3 / AirDrop & Peripherals**: Intel AX211 via [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2 (`802.11ax` 160 MHz / 2401 Mbps, WPA3-only & Wi-Fi 7 MLO single-link compatible, `-itlwmlidwake`, AWDL AirDrop) + `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 (`-btleadv -btleadvnodupfilter`, replacing `IntelBTPatcher` for fast 1–2 s AirDrop discovery) + `BlueToolFixup` 2.7.2 + `PowerTimeoutKernelPanic = false` (S0ix `S0i3.0 97.7%` preserved), I2C touchpad (polling mode + PTP fix), speakers (`tools/audio`), NVMe, battery, camera, USB.
+- **Wi-Fi 6 / WPA3 / AirDrop & Peripherals**: Intel AX211 via [`ForbiddenItlwm`](https://github.com/retropineaple/ForbiddenItlwm) 0.7.0-beta.2 + `patches/ForbiddenItlwm-0.7.0-beta.2-lar-awdl-fixes.patch` (`fix1`: standard Intel LAR eliminating the 45-min AX211 OEM test-mode 15-min RF lockout, generation-guarded AWDL queue reset fixing `site 4` watchdog loops & `queue-owned`, and `iwx_flush_sta_tids` before `REMOVE_STA` fixing `LMAC 0x0000420b` firmware crashes; `802.11ax` 160 MHz / 2401 Mbps, WPA3-only & Wi-Fi 7 MLO single-link compatible, `-itlwmlidwake`, AWDL AirDrop) + `IntelBluetoothFirmware` 2.5.3 + `BTLEAdvFixup` 0.9.11 (`-btleadv -btleadvnodupfilter`, replacing `IntelBTPatcher` for fast 1–2 s AirDrop discovery) + `BlueToolFixup` 2.7.2 + `PowerTimeoutKernelPanic = false` (S0ix `S0i3.0 97.7%` preserved), I2C touchpad (polling mode + PTP fix), speakers (`tools/audio`), NVMe, battery, camera, USB.
 
 **Upstream contributions**:
 - WhateverXe: [b00t0x/WhateverXe#297](https://github.com/b00t0x/WhateverXe/issues/297), [#298](https://github.com/b00t0x/WhateverXe/issues/298), [#299](https://github.com/b00t0x/WhateverXe/issues/299) (related to [#286](https://github.com/b00t0x/WhateverXe/issues/286)).
 - S0ixStandby: [labrouss/S0ixStandby#23](https://github.com/labrouss/S0ixStandby/pull/23).
 
 **Known issues / caveats**:
-- **ForbiddenItlwm / BTLEAdvFixup**: AX211 is Wi-Fi 6E hardware (connects single-link `802.11ax` to Wi-Fi 7 MLO WPA3 routers; no 802.11be multi-link concurrency). Remove `-btleadv` and `-btleadvnodupfilter` from `boot-args` before macOS updates; optionally add `itlwm_cc=<CC>` for your physical country (or `-itlawdloff` + remove `-btleadv`/`-btleadvnodupfilter` to disable AirDrop).
+- **ForbiddenItlwm / BTLEAdvFixup**: AX211 is Wi-Fi 6E hardware (connects single-link `802.11ax` to Wi-Fi 7 MLO WPA3 routers; no 802.11be multi-link concurrency). Remove `-btleadv` and `-btleadvnodupfilter` from `boot-args` before macOS updates; standard Intel LAR learns your country code automatically from the router (`itlwm_cc=` is intentionally ignored in `fix1` to avoid AX211 firmware's `MCC_API` test-mode lockout; add `-itlawdloff` + remove `-btleadv`/`-btleadvnodupfilter` to disable AirDrop).
 - **Ultrawide / HDMI 2.1 displays**: Apple's TGL framebuffer disables DSC (`DSCSupport=0`) and ignores `HF-EEODB` overrides; use a direct 4-lane Type-C → DisplayPort 1.4 cable or a DisplayID 1.3 override.
 - **Hibernate & ALS**: Disk hibernation (`hibernatemode 25`) is unsupported (use S0ix `hibernatemode 0`); no physical ambient light sensor; avoid `--force-color-profile=hdr10` in Chrome.

@@ -783,7 +783,7 @@
 				<key>BundlePath</key>
 				<string>ForbiddenItlwm.kext</string>
 				<key>Comment</key>
-				<string>Intel AX211 Wi-Fi 6 / WPA3 / Wi-Fi 7 MLO single-link + AWDL AirDrop (0.7.0-beta.2 Sequoia)</string>
+				<string>Intel AX211 Wi-Fi 6 / WPA3 / Wi-Fi 7 MLO single-link + AWDL AirDrop (0.7.0-beta.2-fix1 Sequoia: LAR/AWDL/TVQM fixes)</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
